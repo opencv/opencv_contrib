@@ -61,7 +61,6 @@ namespace cv { namespace cuda { namespace device
 
 namespace wavelet_matrix_median {
     using std::vector;
-    using namespace std;
 
 template<int CH_NUM, int ThreadsDimY, int SRC_CACHE_DIV, int SRCB_S, typename SrcT, typename DstT, typename BlockT, typename XYIdxT, typename XIdxT>
 __global__ void WaveletMatrix2dCu5C_UpSweep_gpu(const SrcT mask, const uint16_t block_pair_num, const XYIdxT size_div_w, const SrcT* __restrict__ src, DstT* __restrict__ dst, BlockT* __restrict__ nbit_bp, const XYIdxT* __restrict__ nsum_buf_test, XYIdxT* __restrict__ nsum_buf_test2, const uint32_t bv_block_byte_div32, const uint32_t buf_byte_div32, const XIdxT* __restrict__ idx_p, const XIdxT inf, XIdxT* __restrict__ wm, XIdxT* __restrict__ nxt_idx, XYIdxT* __restrict__ wm_nsum_scan_buf, const XYIdxT cwm_buf_byte_div32, BlockT* __restrict__ nbit_bp_pre) {
@@ -639,7 +638,7 @@ __global__ void WaveletMatrix2dCu5C_median2d_cu(
 
 
 
-    if constexpr(is_same<ResTableT, std::nullptr_t>::value) {
+    if constexpr(std::is_same<ResTableT, std::nullptr_t>::value) {
         res_cu[(XYIdxT)y * res_step_num + x * CH_NUM + blockIdx.z] = res;
     } else if (CH_NUM == 1){
         res_cu[(XYIdxT)y * res_step_num + x * CH_NUM] = res_table[res];
@@ -654,7 +653,7 @@ __global__ void WaveletMatrix2dCu5C_median2d_cu(
 
 template <typename ValT, int CH_NUM, class MultiWaveletMatrixImpl, int TH_NUM = 512, int WORD_SIZE = 32>
 struct WaveletMatrix2dCu5C {
-    static_assert(is_same<ValT, uint32_t>() || is_same<ValT, uint16_t>() || is_same<ValT, uint8_t>(), "Supports 32, 16, or 8 bits only");
+    static_assert(std::is_same<ValT, uint32_t>() || std::is_same<ValT, uint16_t>() || std::is_same<ValT, uint8_t>(), "Supports 32, 16, or 8 bits only");
     static constexpr int MAX_BIT_LEN = 8 * sizeof(ValT);
 
     static constexpr uint32_t WSIZE = WORD_SIZE;
@@ -677,7 +676,7 @@ struct WaveletMatrix2dCu5C {
     using XYIdxT = uint32_t;
     static constexpr int BLOCK_TYPE = 2;
     using MultiWaveletMatrixImplClass = MultiWaveletMatrixImpl;
-    static_assert(is_same<XIdxT, typename MultiWaveletMatrixImpl::T_Type>::value, "");
+    static_assert(std::is_same<XIdxT, typename MultiWaveletMatrixImpl::T_Type>::value, "");
     static_assert(8 * sizeof(WarpWT) == WARP_SIZE, "");
 
     int H, W;
@@ -798,7 +797,7 @@ public:
     }
     std::pair<ValT*, XYIdxT> get_nowcu_and_buf_byte_div32() {
         ValT *now_cu = src_cu + (CH_NUM == 1 ? 0ull : size * (size_t)CH_NUM);
-        return make_pair(now_cu, buf_byte_div32);
+        return std::make_pair(now_cu, buf_byte_div32);
     }
 
     // Set data in src_cu before calling (data will be destroyed). Or set src_cu_const.
@@ -832,25 +831,25 @@ public:
 #undef CALC_SRCB_SIZE
         {   using SrcT = uint8_t; using DstT = uint8_t;
             cudaFuncSetAttribute(&WaveletMatrix2dCu5C_UpSweep_gpu<CH_NUM, ThreadsDimY, SRC_CACHE_DIV, SRCB_S_8, SrcT, DstT, BlockT, XYIdxT, XIdxT>, cudaFuncAttributeMaxDynamicSharedMemorySize, SRCB_S_8);
-        } if (!is_same<ValT, uint8_t>::value) { using SrcT = uint16_t; using DstT = uint8_t;
+        } if (!std::is_same<ValT, uint8_t>::value) { using SrcT = uint16_t; using DstT = uint8_t;
             cudaFuncSetAttribute(&WaveletMatrix2dCu5C_UpSweep_gpu<CH_NUM, ThreadsDimY, SRC_CACHE_DIV, SRCB_S_16, SrcT, DstT, BlockT, XYIdxT, XIdxT>, cudaFuncAttributeMaxDynamicSharedMemorySize, SRCB_S_16);
-        } if (!is_same<ValT, uint8_t>::value) { using SrcT = uint16_t; using DstT = uint16_t;
+        } if (!std::is_same<ValT, uint8_t>::value) { using SrcT = uint16_t; using DstT = uint16_t;
             cudaFuncSetAttribute(&WaveletMatrix2dCu5C_UpSweep_gpu<CH_NUM, ThreadsDimY, SRC_CACHE_DIV, SRCB_S_16, SrcT, DstT, BlockT, XYIdxT, XIdxT>, cudaFuncAttributeMaxDynamicSharedMemorySize, SRCB_S_16);
-        } if (is_same<ValT, uint32_t>::value) { using SrcT = uint32_t; using DstT = uint16_t;
+        } if (std::is_same<ValT, uint32_t>::value) { using SrcT = uint32_t; using DstT = uint16_t;
             cudaFuncSetAttribute(&WaveletMatrix2dCu5C_UpSweep_gpu<CH_NUM, ThreadsDimY, SRC_CACHE_DIV, SRCB_S_32, SrcT, DstT, BlockT, XYIdxT, XIdxT>, cudaFuncAttributeMaxDynamicSharedMemorySize, SRCB_S_32);
-        } if (is_same<ValT, uint32_t>::value) { using SrcT = uint32_t; using DstT = uint32_t;
+        } if (std::is_same<ValT, uint32_t>::value) { using SrcT = uint32_t; using DstT = uint32_t;
             cudaFuncSetAttribute(&WaveletMatrix2dCu5C_UpSweep_gpu<CH_NUM, ThreadsDimY, SRC_CACHE_DIV, SRCB_S_32, SrcT, DstT, BlockT, XYIdxT, XIdxT>, cudaFuncAttributeMaxDynamicSharedMemorySize, SRCB_S_32);
         }
 
         {   using SrcT = uint8_t; using DstT = uint8_t;
             cudaFuncSetCacheConfig(&WaveletMatrix2dCu5C_UpSweep_gpu<CH_NUM, ThreadsDimY, SRC_CACHE_DIV, SRCB_S_8, SrcT, DstT, BlockT, XYIdxT, XIdxT>, cudaFuncCachePreferShared);
-        } if (!is_same<ValT, uint8_t>::value) { using SrcT = uint16_t; using DstT = uint8_t;
+        } if (!std::is_same<ValT, uint8_t>::value) { using SrcT = uint16_t; using DstT = uint8_t;
             cudaFuncSetCacheConfig(&WaveletMatrix2dCu5C_UpSweep_gpu<CH_NUM, ThreadsDimY, SRC_CACHE_DIV, SRCB_S_16, SrcT, DstT, BlockT, XYIdxT, XIdxT>, cudaFuncCachePreferShared);
-        } if (!is_same<ValT, uint8_t>::value) { using SrcT = uint16_t; using DstT = uint16_t;
+        } if (!std::is_same<ValT, uint8_t>::value) { using SrcT = uint16_t; using DstT = uint16_t;
             cudaFuncSetCacheConfig(&WaveletMatrix2dCu5C_UpSweep_gpu<CH_NUM, ThreadsDimY, SRC_CACHE_DIV, SRCB_S_16, SrcT, DstT, BlockT, XYIdxT, XIdxT>, cudaFuncCachePreferShared);
-        } if (is_same<ValT, uint32_t>::value) { using SrcT = uint32_t; using DstT = uint16_t;
+        } if (std::is_same<ValT, uint32_t>::value) { using SrcT = uint32_t; using DstT = uint16_t;
             cudaFuncSetCacheConfig(&WaveletMatrix2dCu5C_UpSweep_gpu<CH_NUM, ThreadsDimY, SRC_CACHE_DIV, SRCB_S_32, SrcT, DstT, BlockT, XYIdxT, XIdxT>, cudaFuncCachePreferShared);
-        } if (is_same<ValT, uint32_t>::value) { using SrcT = uint32_t; using DstT = uint32_t;
+        } if (std::is_same<ValT, uint32_t>::value) { using SrcT = uint32_t; using DstT = uint32_t;
             cudaFuncSetCacheConfig(&WaveletMatrix2dCu5C_UpSweep_gpu<CH_NUM, ThreadsDimY, SRC_CACHE_DIV, SRCB_S_32, SrcT, DstT, BlockT, XYIdxT, XIdxT>, cudaFuncCachePreferShared);
         }
 
@@ -896,11 +895,11 @@ public:
             if (h == 0) break;
             BlockT* nsum_p = get_bv_block_cu(h - 1) + nsum_pos;
             WaveletMatrix2dCu5C_ExclusiveSum<CH_NUM, MAX_BLOCK_X, XYIdxT> <<< wm_num, grid_x, 0, main_stream >>> (nsum_buf_test2, nsum_buf_test, nsum_p, buf_byte_div32, bv_block_byte_div32);
-            swap(nsum_buf_test, nsum_buf_test2);
-            swap(now_cu, nxt_cu);
-            swap(buf_idx, nxt_idx);
+            std::swap(nsum_buf_test, nsum_buf_test2);
+            std::swap(now_cu, nxt_cu);
+            std::swap(buf_idx, nxt_idx);
         }
-        if constexpr (sizeof(ValT) >= 4) if (h == 16 || (is_same<ValT, uint32_t>::value && h >= 0)) do {
+        if constexpr (sizeof(ValT) >= 4) if (h == 16 || (std::is_same<ValT, uint32_t>::value && h >= 0)) do {
             using SrcT = uint32_t;
             using DstT = uint16_t;
             mask >>= 1;
@@ -914,9 +913,9 @@ public:
             if (h == 0) break;
             BlockT* nsum_p = get_bv_block_cu(h - 1) + nsum_pos;
             WaveletMatrix2dCu5C_ExclusiveSum<CH_NUM, MAX_BLOCK_X, XYIdxT> <<< wm_num, grid_x, 0, main_stream >>> (nsum_buf_test2, nsum_buf_test, nsum_p, buf_byte_div32, bv_block_byte_div32);
-            swap(nsum_buf_test, nsum_buf_test2);
-            swap(now_cu, nxt_cu);
-            swap(buf_idx, nxt_idx);
+            std::swap(nsum_buf_test, nsum_buf_test2);
+            std::swap(now_cu, nxt_cu);
+            std::swap(buf_idx, nxt_idx);
             --h;
         } while(0);
         if constexpr (sizeof(ValT) >= 2) for (; h > 8; --h) {
@@ -933,11 +932,11 @@ public:
             if (h == 0) break;
             BlockT* nsum_p = get_bv_block_cu(h - 1) + nsum_pos;
             WaveletMatrix2dCu5C_ExclusiveSum<CH_NUM, MAX_BLOCK_X, XYIdxT> <<< wm_num, grid_x, 0, main_stream >>> (nsum_buf_test2, nsum_buf_test, nsum_p, buf_byte_div32, bv_block_byte_div32);
-            swap(nsum_buf_test, nsum_buf_test2);
-            swap(now_cu, nxt_cu);
-            swap(buf_idx, nxt_idx);
+            std::swap(nsum_buf_test, nsum_buf_test2);
+            std::swap(now_cu, nxt_cu);
+            std::swap(buf_idx, nxt_idx);
         }
-        if constexpr (sizeof(ValT) >= 2) if (h == 8 || (is_same<ValT, uint32_t>::value && h >= 0)) do {
+        if constexpr (sizeof(ValT) >= 2) if (h == 8 || (std::is_same<ValT, uint32_t>::value && h >= 0)) do {
             using SrcT = uint16_t;
             using DstT = uint8_t;
             mask >>= 1;
@@ -951,9 +950,9 @@ public:
             if (h == 0) break;
             BlockT* nsum_p = get_bv_block_cu(h - 1) + nsum_pos;
             WaveletMatrix2dCu5C_ExclusiveSum<CH_NUM, MAX_BLOCK_X, XYIdxT> <<< wm_num, grid_x, 0, main_stream >>> (nsum_buf_test2, nsum_buf_test, nsum_p, buf_byte_div32, bv_block_byte_div32);
-            swap(nsum_buf_test, nsum_buf_test2);
-            swap(now_cu, nxt_cu);
-            swap(buf_idx, nxt_idx);
+            std::swap(nsum_buf_test, nsum_buf_test2);
+            std::swap(now_cu, nxt_cu);
+            std::swap(buf_idx, nxt_idx);
             --h;
         } while(0);
         for (; h >= 0; --h) {
@@ -970,9 +969,9 @@ public:
             if (h == 0) break;
             BlockT* nsum_p = get_bv_block_cu(h - 1) + nsum_pos;
             WaveletMatrix2dCu5C_ExclusiveSum<CH_NUM, MAX_BLOCK_X, XYIdxT> <<< wm_num, grid_x, 0, main_stream >>> (nsum_buf_test2, nsum_buf_test, nsum_p, buf_byte_div32, bv_block_byte_div32);
-            swap(nsum_buf_test, nsum_buf_test2);
-            swap(now_cu, nxt_cu);
-            swap(buf_idx, nxt_idx);
+            std::swap(nsum_buf_test, nsum_buf_test2);
+            std::swap(now_cu, nxt_cu);
+            std::swap(buf_idx, nxt_idx);
         }
         {
             const int h = 0;
@@ -998,8 +997,8 @@ public:
     template<int TH_W = 8, int TH_H = 32, typename ResTableT = std::nullptr_t, bool CUT_BORDER = false>
     void median2d(const int r, int res_step_num = -1, const ResTableT* res_table = nullptr, const cudaStream_t main_stream = 0) {
         if (bv_block_nbit_and_nsum_base_cu == nullptr) { printf("Median2d Error: memory not alloced."); return;}
-        if (is_same<ResTableT, std::nullptr_t>::value == false && res_table == nullptr) {printf("Median2d Error: res_table is null."); return;}
-        static_assert(is_same<ResTableT, std::nullptr_t>::value || (sizeof(ResTableT) <= sizeof(ValT)), "");
+        if (std::is_same<ResTableT, std::nullptr_t>::value == false && res_table == nullptr) {printf("Median2d Error: res_table is null."); return;}
+        static_assert(std::is_same<ResTableT, std::nullptr_t>::value || (sizeof(ResTableT) <= sizeof(ValT)), "");
 
         static_assert(TH_W * TH_H <= 1024, "max number of threads in block");
 
@@ -1022,7 +1021,7 @@ public:
 
         if (bv_block_len != WM.bv_block_len) {printf("bv_block_len error!\n"); exit(1);}
 
-        using ResT = typename std::conditional<is_same<ResTableT, std::nullptr_t>::value, ValT, ResTableT>::type;
+        using ResT = typename std::conditional<std::is_same<ResTableT, std::nullptr_t>::value, ValT, ResTableT>::type;
 
         const int Wc = (CUT_BORDER ? W - 2 * r : W);
         const int Hc = (CUT_BORDER ? H - 2 * r : H);
