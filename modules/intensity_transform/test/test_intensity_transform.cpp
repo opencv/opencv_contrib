@@ -198,6 +198,21 @@ TEST(intensity_transform_contrastStretching, accuracy)
     EXPECT_LE(cvtest::norm(res, expectedRes, NORM_INF), 1);
 }
 
+TEST(intensity_transform_contrastStretching, first_point_at_zero)
+{
+    Mat_<uchar> image(1, 256);
+    for (int i = 0; i < 256; i++)
+        image(0, i) = (uchar)i;
+
+    Mat res;
+    cv::intensity_transform::contrastStretching(image, res, 0, 50, 200, 220);
+
+    EXPECT_EQ(50, res.at<uchar>(0, 0));
+    EXPECT_EQ(135, res.at<uchar>(0, 100));
+    EXPECT_EQ(220, res.at<uchar>(0, 200));
+    EXPECT_EQ(255, res.at<uchar>(0, 255));
+}
+
 typedef testing::TestWithParam<std::string> intensity_transform_BIMEF;
 
 TEST_P(intensity_transform_BIMEF, accuracy)
