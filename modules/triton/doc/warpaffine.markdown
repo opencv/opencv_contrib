@@ -79,44 +79,45 @@ integration.
 CPU reference and accuracy
 --------------------------
 
-A CPU arithmetic **profile** describes how this build rounds coordinate and
-interpolation expressions, including fused multiply-add and vector/tail grouping.
-It is detected from small fixed inputs, not from the GPU model. This selects the
-CPU behavior the GPU emulates; caller images remain on the GPU.
+NEAREST, LINEAR and AREA use a fixed float32 transform. The row product
+and sum round separately. The column term uses fused multiply-add, and
+nearest sampling rounds half ties to even. Interpolated values also use
+a fixed fused evaluation order.
 
-NEAREST/LINEAR/AREA follow the linked OpenCV CPU implementation's vector-path
-arithmetic. In that implementation the SIMD body evaluates a coordinate as
-`v_fma(M0, x, float(y*M1 + M2))`, while scalar tails can use separate operations.
-The expressions may round differently at sampling boundaries. Since the scalar
-tail length depends on destination width, ordinary CPU calls at different
-widths can disagree in their shared region.
+The extended mode/depth/border matrix checks the defined sampling arithmetic
+against a scalar reference for its finite affine transforms and non-transparent
+borders. It also compares the same outputs with the linked
+`cv::warpAffine` and reports the differing channel-element count, total count,
+and maximum absolute difference by depth and interpolation mode. The matrix's
+pass criteria use the scalar reference and the bounds below. The CUDA geometry
+matrix uses the same scalar rules and records differences against its linked
+CPU reference. Its `CV_16U` diagnostics report counts and maximum absolute
+differences by interpolation mode, including the number exceeding 1 LSB.
+Representative CPU comparisons and directed sampling ties have
+their own assertions.
 
-The accuracy reference rounds destination width up to a multiple of 128 and
-crops the result to place compared columns in the vector body. For transparent
-borders the reference destination is initialized with the same contents as the
-GPU destination. NEAREST can select an adjacent source pixel at a rounding
-boundary, so exact agreement with an arbitrary natural-width CPU call is not
-guaranteed. LINEAR/AREA can also differ at those boundaries.
-
-The runtime identifies fused versus separate multiply/add with fixed probes of
-the linked CPU implementation, for each depth, channel count and
-`cv::useOptimized()` state. Hardware FMA support alone does not identify the
-compiled dispatch path. This bounded first-use calibration does not compute
-the caller's output on the CPU; an unidentified arithmetic path is rejected.
+The linked CPU comparison uses padded outputs for NEAREST, LINEAR and AREA to
+keep the compared columns in the vector body. Some CPU builds or scalar tails
+round the transform differently and can choose a different sample at a boundary.
+CPU comparison results apply to the linked build. The CUDA transparent-border
+test checks the fixed sampling rules using the initialized destination and
+records the difference against the identically initialized CPU reference.
 
 CUBIC uses the natural-width CPU reference. Its CPU path evaluates coordinates
 from the absolute destination column without the same body/tail split. It uses
 4×4 taps, coefficient `A = -0.75`, and a final saturating conversion for integer
 output. This reference distinction is checked in the accuracy tests.
 
-| Depth | Error allowed per element |
+NEAREST copies the selected sample exactly at each supported depth. The
+interpolating modes use these per-element bounds against the scalar reference.
+
+| Depth | Error allowed per element for interpolating modes |
 |---|---|
 | `CV_8U` | Exact equality |
 | `CV_16U` | `abs(got - ref) <= 1` |
 | `CV_32F` | `abs(got - ref) <= min(5e-5 * max(abs(ref), 1.0), 1e-4)` |
 
-The float bound has a hard absolute ceiling of `1e-4` and is not scaled by the
-image maximum. These bounds apply against the selected reference.
+The float bound has a hard absolute ceiling of `1e-4` and is applied per element.
 `cv::cuda::warpAffine` uses different sampling arithmetic and is an optional
 performance comparison, rather than the correctness reference.
 
@@ -126,16 +127,17 @@ Execution
 Shared parameter validation resolves output metadata before allocation. After
 allocation, runtime validation checks the actual layout, overlap and device
 ownership. Matrix coefficients and border values are runtime arguments, so
-changing them does not itself compile another kernel. Arithmetic mode and
-transparent-border mode participate in the compile key.
+changing them does not itself compile another kernel. Transparent-border mode participates in the compile key.
 
 CUDA uses `1×256` tiles for NEAREST and `2×64` for LINEAR/CUBIC, including AREA.
 HIP uses backend-specific launch shapes with small/narrow-image and C3 NEAREST
 conditions. These choices do not change sampling semantics.
 
 CUDA provides GpuMat Python bindings. The HIP `DeviceImage` overload is C++ only;
-GpuMat calls on HIP raise a catchable `StsNotImplemented`. For captured calls,
-follow the graph-resource lifetime rules in cv::triton::releaseGraphResources().
+GpuMat calls on HIP raise a catchable `StsNotImplemented`. Retain caller-owned
+input and output storage throughout every later graph replay that uses them.
+Native graph ownership retains runtime modules and staging resources.
+`releaseGraphResources()` collects retired owners outside capture.
 
 Performance tests warm the kernels and include public submission plus stream
 completion. The AREA/TRANSPARENT cases initialize and reuse destination storage;

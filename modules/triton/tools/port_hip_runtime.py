@@ -39,9 +39,9 @@ sub('// Runtime JIT for the CUDA driver API. See runtime.hpp for execution and o
 // file and re-run the port. Exactly one of the two is compiled into a build (CMakeLists.txt).
 //
 // What differs from the CUDA file, and why -- everything else is the same code:
-//   * Target: backend "hip", numeric gfx architecture and warp size queried from the device.
-//     BW1000 uses gfx936/wave64; W7900D uses gfx1100/wave32. Letter-suffix targets such as
-//     gfx90a cannot be represented by this key and are rejected.
+//   * Target: backend "hip", gfx target ID and warp size queried from the device.
+//     BW1000 uses gfx936/wave64; W7900D uses gfx1100/wave32. The key keeps the complete
+//     device target ID, including letter suffixes and reported feature flags.
 //   * Kernels: kernels/<op>_cpu_hip.py where the CUDA source calls a libdevice primitive
 //     the HIP compiler lacks; tools/make_kernels_cpu_hip.py derives resize, cvtColor
 //     and warpAffine sources and rejects stale copies.
@@ -100,24 +100,17 @@ out = re.sub(r'\bcuErr\(', 'hipErr(', out)
 
 # ---- 4. calls whose signature differs (before the token renames) -----------------------
 # CUdeviceptr is an integer, hipDeviceptr_t a void*: the resources keep integers, the calls cast.
-sub('    CUdeviceptr base = 0;\n', '    std::uintptr_t base = 0;\n', None)
-sub('const CUresult result = stream_ordered ? cuMemFreeAsync(base, nullptr) : cuMemFree(base);',
-    'const hipError_t result = stream_ordered ? hipFreeAsync(reinterpret_cast<void*>(base), nullptr) : hipFree(reinterpret_cast<void*>(base));', 1)
-alloc_old = '''    CUresult r = t->stream_ordered ? cuMemAllocAsync(&t->base, t->bytes, stream) : cuMemAlloc(&t->base, t->bytes);
-    if (r == CUDA_SUCCESS && poison) r = cuMemsetD8Async(t->base, 0xFF, t->bytes, stream);
-    if (r == CUDA_SUCCESS) { t->upload_started = true; r = cuMemcpyHtoDAsync(t->base, t->host.data(), t->bytes, stream); }
-    if (r == CUDA_SUCCESS) r = cuEventCreate(&t->uploaded, CU_EVENT_DISABLE_TIMING);
-    if (r == CUDA_SUCCESS) { r = cuEventRecord(t->uploaded, stream); t->upload_recorded = r == CUDA_SUCCESS; }'''
-alloc_new = '''    void* dptr = nullptr;
-    hipError_t r = t->stream_ordered ? hipMallocAsync(&dptr, t->bytes, stream) : hipMalloc(&dptr, t->bytes);
-    t->base = reinterpret_cast<std::uintptr_t>(dptr);
-    if (r == hipSuccess && poison) r = hipMemsetD8Async(dptr, 0xFF, t->bytes, stream);
-    if (r == hipSuccess) { t->upload_started = true; r = hipMemcpyHtoDAsync(dptr, t->host.data(), t->bytes, stream); }
-    if (r == hipSuccess) r = hipEventCreateWithFlags(&t->uploaded, hipEventDisableTiming);
-    if (r == hipSuccess) { r = hipEventRecord(t->uploaded, stream); t->upload_recorded = r == hipSuccess; }'''
-n_alloc = out.count(alloc_old)
-if n_alloc < 2: sys.exit(f"table-upload block: expected >=2, found {n_alloc}")
-out = out.replace(alloc_old, alloc_new)
+sub("    CUdeviceptr base = 0;\n    std::vector", "    std::uintptr_t base = 0;\n    std::vector", 1)
+sub("CUresult r = cuMemFreeAsync(base, stream);",
+    "hipError_t r = hipFreeAsync(reinterpret_cast<void*>(base), stream);", 1)
+sub("CUdeviceptr base = 0;\n        CUresult r = allocateTableMemory(&base, t.host.size(), stream);",
+    "void* base = nullptr;\n        hipError_t r = allocateTableMemory(&base, t.host.size(), stream);", 1)
+sub("allocateTableMemory(CUdeviceptr *base,", "allocateTableMemory(void **base,", 1)
+sub("t.base = base;", "t.base = reinterpret_cast<std::uintptr_t>(base);", 1)
+sub("cuMemsetD8Async(base, 0xFF, t.host.size(), stream)",
+    "hipMemsetD8Async(base, 0xFF, t.host.size(), stream)", 1)
+sub("cuMemcpyHtoDAsync(base, t.host.data(), t.host.size(), stream)",
+    "hipMemcpyHtoDAsync(base, t.host.data(), t.host.size(), stream)", 1)
 
 copy_old = re.compile(r'''        CUDA_MEMCPY2D cp;
         std::memset\(&cp, 0, sizeof cp\);
@@ -178,20 +171,19 @@ tgt_new = '''    DevInfo dev;
 '''
 out, n_tgt = tgt.subn(tgt_new, out)
 if n_tgt != 3: sys.exit(f"target query blocks: expected 3, found {n_tgt}")
-out, n_a = re.subn(r'(\b(?:key\.)?target)\.backend = "cuda";\n(\s+)\1\.arch = major \* 10 \+ minor;\n\s+\1\.warp_size = warp;',
+out, n_a = re.subn(r'(\b(?:key\.)?target)\.backend = "cuda";\n(\s+)\1\.arch = std::to_string\(major \* 10 \+ minor\);\n\s+\1\.warp_size = warp;',
                    lambda m: f'{m[1]}.backend = "hip";\n{m[2]}{m[1]}.arch = dev.arch;\n{m[2]}{m[1]}.warp_size = dev.warp;', out)
 if n_a != 3: sys.exit(f"target assignments: expected 3, found {n_a}")
 
 # DevInfo + its query live beside State, which owns the per-device cache.
 sub('''struct State
-{''', '''// The device facts the compile key names, read once per ordinal: the gfx number (the key's
-// integer arch) and the wave size.
+{''', '''// The device facts the compile key names, read once per ordinal: the complete
+// gfx target ID (including feature modes) and the wave size.
 struct DevInfo
 {
     bool ok = false;
-    int arch = 0;                // numeric gfx suffix, e.g. 936 or 1100
     int warp = 64;
-    std::string arch_name, why;
+    std::string arch, why;
 };
 
 DevInfo queryDevice(int device)
@@ -201,19 +193,13 @@ DevInfo queryDevice(int device)
     std::memset(&p, 0, sizeof p);
     const hipError_t r = hipGetDeviceProperties(&p, device);
     if (r != hipSuccess) { d.why = "hipGetDeviceProperties: " + hipErr(r); return d; }
-    d.arch_name = p.gcnArchName;
+    d.arch = p.gcnArchName;
     d.warp = p.warpSize > 0 ? p.warpSize : 64;
-    const std::string& n = d.arch_name;
-    std::size_t i = 3;
-    long v = 0;
-    if (n.compare(0, 3, "gfx") != 0) { d.why = "unrecognised architecture name '" + n + "'"; return d; }
-    for (; i < n.size() && std::isdigit(static_cast<unsigned char>(n[i])); ++i) v = v * 10 + (n[i] - '0');
-    if (i == 3 || (i < n.size() && n[i] != ':'))
+    if (!validHipArch(d.arch))
     {
-        d.why = "architecture '" + n + "' has no integer gfx number, so the compile key cannot name it";
+        d.why = "unrecognised architecture name '" + d.arch + "'";
         return d;
     }
-    d.arch = static_cast<int>(v);
     d.ok = true;
     return d;
 }
@@ -221,6 +207,64 @@ DevInfo queryDevice(int device)
 struct State
 {
     std::map<int, DevInfo> devices;''', 1)
+
+# HIP can restore the driver context on pop without restoring the runtime
+# device. Cleanup of another device's event must leave both selections intact.
+sub('''    bool pushed = false, valid = false;
+    explicit CtxGuard(CUcontext c)
+    {
+        CUcontext cur = nullptr;
+        if (cuCtxGetCurrent(&cur) != CUDA_SUCCESS)
+            return;
+        if (c && cur == c)
+            valid = true;
+        else if (c)
+            valid = pushed = cuCtxPushCurrent(c) == CUDA_SUCCESS;
+    }
+    ~CtxGuard()
+    {
+        if (pushed)
+        {
+            CUcontext p;
+            cuCtxPopCurrent(&p);
+        }
+    }''', '''    bool pushed = false, valid = false;
+    hipCtx_t previous = nullptr;
+    int previousDevice = -1;
+
+    explicit CtxGuard(hipCtx_t context)
+    {
+        if (hipCtxGetCurrent(&previous) != hipSuccess)
+            return;
+        if (context && previous == context)
+            valid = true;
+        else if (context && hipGetDevice(&previousDevice) == hipSuccess)
+            valid = pushed = hipCtxPushCurrent(context) == hipSuccess;
+    }
+    ~CtxGuard()
+    {
+        if (!pushed)
+            return;
+        hipCtx_t popped = nullptr;
+        const hipError_t pop = hipCtxPopCurrent(&popped);
+        if (pop != hipSuccess)
+            cleanupError("hipCtxPopCurrent: " + hipErr(pop));
+        int currentDevice = -1;
+        if (hipGetDevice(&currentDevice) != hipSuccess || currentDevice != previousDevice)
+        {
+            const hipError_t restored = hipSetDevice(previousDevice);
+            if (restored != hipSuccess)
+                cleanupError("hipSetDevice during context restoration: " + hipErr(restored));
+        }
+        hipCtx_t current = nullptr;
+        if (hipCtxGetCurrent(&current) != hipSuccess || current != previous)
+        {
+            const hipError_t restored = hipCtxSetCurrent(previous);
+            if (restored != hipSuccess)
+                cleanupError("hipCtxSetCurrent during context restoration: " + hipErr(restored));
+        }
+    }''', 1)
+sub('struct CtxGuard\n', 'void cleanupError(const std::string &message);\n\nstruct CtxGuard\n', 1)
 
 # ROCm does not provide DTK's hipCtxGetId extension. Preserve it when exported;
 # otherwise support retained primary contexts only. No pointer-derived fake
@@ -287,10 +331,25 @@ pairs = [
     ("CUDA_ERROR_NOT_READY", "hipErrorNotReady"),
     ("CU_STREAM_CAPTURE_STATUS_NONE", "hipStreamCaptureStatusNone"),
     ("CUstreamCaptureStatus", "hipStreamCaptureStatus"),
+    ("CUgraph", "hipGraph_t"), ("CUuserObject", "hipUserObject_t"),
+    ("cuStreamGetCaptureInfo_v2", "hipStreamGetCaptureInfo_v2"),
+    ("cuUserObjectCreate", "hipUserObjectCreate"), ("cuUserObjectRelease", "hipUserObjectRelease"),
+    ("cuGraphRetainUserObject", "hipGraphRetainUserObject"),
+    ("CU_USER_OBJECT_NO_DESTRUCTOR_SYNC", "hipUserObjectNoDestructorSync"),
+    ("CU_GRAPH_USER_OBJECT_MOVE", "hipGraphUserObjectMove"),
     ("cuStreamIsCapturing", "hipStreamIsCapturing"),
     ("CUDA_ERROR_INVALID_CONTEXT", "hipErrorInvalidContext"),
     ("CUDA_ERROR_CONTEXT_IS_DESTROYED", "hipErrorContextIsDestroyed"),
     ("CUDA_ERROR_DEINITIALIZED", "hipErrorDeinitialized"),
+    ("CUDA_ERROR_OUT_OF_MEMORY", "hipErrorOutOfMemory"),
+    ("CUDA_ERROR_NOT_SUPPORTED", "hipErrorNotSupported"),
+    ("CUmemoryPool", "hipMemPool_t"), ("CUmemPoolProps", "hipMemPoolProps"),
+    ("CU_MEM_ALLOCATION_TYPE_PINNED", "hipMemAllocationTypePinned"),
+    ("CU_MEM_LOCATION_TYPE_DEVICE", "hipMemLocationTypeDevice"),
+    ("CU_MEMPOOL_ATTR_RELEASE_THRESHOLD", "hipMemPoolAttrReleaseThreshold"),
+    ("cuMemPoolCreate", "hipMemPoolCreate"), ("cuMemPoolDestroy", "hipMemPoolDestroy"),
+    ("cuMemPoolSetAttribute", "hipMemPoolSetAttribute"),
+    ("cuMemAllocFromPoolAsync", "hipMallocFromPoolAsync"), ("cuMemAllocAsync", "hipMallocAsync"),
     ("CUDA_SUCCESS", "hipSuccess"),
     ("CUcontext", "hipCtx_t"), ("CUstream", "hipStream_t"), ("CUresult", "hipError_t"),
     ("CUdevice", "hipDevice_t"), ("CUevent", "hipEvent_t"), ("CUmodule", "hipModule_t"),
@@ -300,6 +359,7 @@ pairs = [
     ("cuDeviceGet", "hipDeviceGet"), ("cuCtxGetCurrent", "hipCtxGetCurrent"),
     ("cuCtxSetCurrent", "hipCtxSetCurrent"), ("cuCtxPushCurrent", "hipCtxPushCurrent"),
     ("cuCtxPopCurrent", "hipCtxPopCurrent"), ("cuCtxGetDevice", "hipCtxGetDevice"),
+    ("cuDriverGetVersion", "hipDriverGetVersion"),
     ("cuCtxGetId", "hipCtxGetId"), ("cuStreamWaitEvent", "hipStreamWaitEvent"),
     ("cuEventRecord", "hipEventRecord"), ("cuEventQuery", "hipEventQuery"),
     ("cuEventCreate", "hipEventCreateWithFlags"), ("cuEventDestroy", "hipEventDestroy"),
@@ -342,7 +402,8 @@ if code_left:
 sub('''    std::sort(key.constexprs.begin(), key.constexprs.end());
 
     std::shared_ptr<ModuleRes> mod = moduleFor(key, ctx, gen, st, c.cvt_kernels);''',
-'''    const bool packed = dev.arch == 936 && !n.u16 && !n.f32 && n.cols >= 1024 && n.cols % 4 == 0 &&
+'''    const bool packed = (dev.arch == "gfx936" || dev.arch.compare(0, 7, "gfx936:") == 0) &&
+        !n.u16 && !n.f32 && n.cols >= 1024 && n.cols % 4 == 0 &&
         req.src.ptr % 4 == 0 && req.dst.ptr % 4 == 0 &&
         req.src.step % 4 == 0 && req.dst.step % 4 == 0 &&
         spec.code == 6 && n.n >= (1LL << 19);

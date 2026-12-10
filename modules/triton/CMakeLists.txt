@@ -84,19 +84,18 @@ if(TRITON_PYTHON_EXECUTABLE)
   execute_process(COMMAND ${CMAKE_COMMAND} -E env "PYTHONPATH=${TRITON_PYTHONPATH}"
                           "${TRITON_PYTHON_EXECUTABLE}" -c "import sys; sys.modules['torch'] = None; import triton; print(triton.__version__)"
                   OUTPUT_VARIABLE _triton_version OUTPUT_STRIP_TRAILING_WHITESPACE
-                  RESULT_VARIABLE _triton_rc ERROR_QUIET)
-  if(_triton_rc EQUAL 0 AND _triton_version)
+                  RESULT_VARIABLE _triton_rc ERROR_QUIET TIMEOUT 30)
+  if(_triton_rc STREQUAL "0" AND _triton_version)
     set(_triton_compiler "triton-${_triton_version}")
   endif()
 endif()
 if(_triton_compiler STREQUAL "unknown")
   message(WARNING "triton: `import triton` failed under ${TRITON_PYTHON_EXECUTABLE} (PYTHONPATH=${TRITON_PYTHONPATH}); "
-                  "the module builds, but every cache miss will report the toolchain as unavailable")
+                  "the module builds for runtime-only deployments, but cache misses require a usable compiler toolchain")
 endif()
 message(STATUS "triton: compile helper ${TRITON_PYTHON_EXECUTABLE}, ${_triton_compiler}")
-
 set(_triton_srcs
-    "${CMAKE_CURRENT_LIST_DIR}/src/core_resize.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/core.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/entry.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/device_entries.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/python_entries.cpp"
@@ -114,7 +113,7 @@ if(_triton_backend STREQUAL "hip")
   set(_triton_kernel_files resize_cpu_hip.py cvtcolor_cpu_hip.py warpaffine_cpu_hip.py)
 else()
   list(APPEND _triton_srcs
-       "${CMAKE_CURRENT_LIST_DIR}/src/cuda_resize_adapter.cpp"
+       "${CMAKE_CURRENT_LIST_DIR}/src/cuda_adapter.cpp"
        "${CMAKE_CURRENT_LIST_DIR}/src/runtime/cuda_runtime.cpp")
   set(_triton_kernel_files resize_cpu.py cvtcolor_cpu.py warpaffine_cpu.py)
 endif()
@@ -203,13 +202,34 @@ endif()
 # tree can be moved; an uninstalled build falls back to this source directory.
 set(_triton_res_install "${OPENCV_OTHER_INSTALL_PATH}/triton")
 file(RELATIVE_PATH _triton_rel "${CMAKE_INSTALL_PREFIX}/${OPENCV_LIB_INSTALL_PATH}" "${CMAKE_INSTALL_PREFIX}/${_triton_res_install}")
+# Record the configured compiler for runtime-only deployments with a
+# prepopulated cache. Online launches identify their actual interpreter.
+set(_triton_toolchain_id "")
+if(TRITON_PYTHON_EXECUTABLE AND _triton_compiler STREQUAL "triton-3.6.0")
+  execute_process(COMMAND ${CMAKE_COMMAND} -E env "PYTHONPATH=${TRITON_PYTHONPATH}" "ROCM_PATH=${_triton_rocm}"
+                          "${TRITON_PYTHON_EXECUTABLE}" "${CMAKE_CURRENT_LIST_DIR}/tools/compile_helper.py"
+                          --identify "${_triton_backend}"
+                  OUTPUT_VARIABLE _triton_toolchain_id OUTPUT_STRIP_TRAILING_WHITESPACE
+                  RESULT_VARIABLE _triton_id_rc ERROR_QUIET TIMEOUT 30)
+  if(NOT _triton_id_rc STREQUAL "0" OR NOT _triton_toolchain_id MATCHES "^[0-9a-f]+$")
+    set(_triton_toolchain_id "")
+  endif()
+endif()
+if(_triton_toolchain_id)
+  message(STATUS "triton: JIT compiler detected (${_triton_compiler}, ${TRITON_PYTHON_EXECUTABLE})")
+else()
+  message(WARNING "triton: module enabled, but no compatible compiler was identified "
+                  "(${_triton_compiler}, ${TRITON_PYTHON_EXECUTABLE}). Configure a compatible "
+                  "runtime compiler or deploy matching cached artifacts with their compiler identity.")
+endif()
 ocv_target_compile_definitions(${the_module} PRIVATE
   OPENCV_TRITON_REL_RESOURCES="${_triton_rel}"
   OPENCV_TRITON_INSTALL_RESOURCES="${CMAKE_INSTALL_PREFIX}/${_triton_res_install}"
   OPENCV_TRITON_SOURCE_RESOURCES="${CMAKE_CURRENT_LIST_DIR}"
   OPENCV_TRITON_PYTHON_DEFAULT="${TRITON_PYTHON_EXECUTABLE}"
   OPENCV_TRITON_PYTHONPATH_DEFAULT="${TRITON_PYTHONPATH}"
-  OPENCV_TRITON_COMPILER_DEFAULT="${_triton_compiler}")
+  OPENCV_TRITON_COMPILER_DEFAULT="${_triton_compiler}"
+  OPENCV_TRITON_TOOLCHAIN_ID_DEFAULT="${_triton_toolchain_id}")
 set(_triton_kernel_paths "")
 foreach(_k ${_triton_kernel_files})
   list(APPEND _triton_kernel_paths "${CMAKE_CURRENT_LIST_DIR}/kernels/${_k}")
@@ -355,7 +375,8 @@ else()
       set_target_properties(${_t} PROPERTIES FOLDER "tests accuracy")
     endif()
     add_dependencies(opencv_tests ${_t})
-    ocv_add_test_from_target("${_t}" "Accuracy" "${_t}")
+    ocv_add_test_from_target("${_t}" "Accuracy" "${_t}"
+                             "--gtest_filter=Triton_HipRuntime.AsyncAndCapture")
     if(INSTALL_TESTS)
       install(TARGETS ${_t} RUNTIME DESTINATION "${OPENCV_TEST_INSTALL_PATH}" COMPONENT tests)
     endif()

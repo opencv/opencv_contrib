@@ -50,8 +50,8 @@ Numerical behavior
 The module compares colour conversions with the linked OpenCV CPU implementation
 so users have an explicit compatibility target for existing CPU pipelines.
 CPU dispatch, IPP or a custom HAL can change the reference arithmetic.
-Integer conversions and float channel copies require exact numerical equality;
-this is distinct from the tolerance used for floating-point colour arithmetic.
+Integer conversions require exact numerical equality. FP32 channel transformations
+preserve every input bit. Floating-point colour arithmetic uses the bound below.
 
 For finite float gray/YUV/YCrCb calculations, the test allows a small rounding
 error **per output element**, scaled by that pixel's input and reference values:
@@ -66,21 +66,10 @@ is about `9.54e-7`. A distant bright pixel does not enlarge it. This accounts fo
 float32 operation grouping; it is not a universal error proof for overflow,
 subnormals or arbitrary arithmetic environments.
 
-A CPU arithmetic **profile** records an identified evaluation pattern. Fixed
-probes of `cv::cvtColor` check whether multiplication/addition round separately
-and rows use groups of four values followed by scalar tails. When that pattern
-is identified, the GPU follows it and the accuracy test also imposes an absolute
-`1e-4` ceiling: **both** bounds must hold. See
-`float_cpu_separate4` in `src/runtime/cvtcolor.cpp` and
-`meetsCvtContract` in `validation/reference.hpp`.
-
-If identification fails, controls change during probing, or rounding is not the
-supported default, `float_cpu_separate4()` returns false. The GPU then uses its
-fused multiply-add path; tests apply the scaled bound without the extra `1e-4`
-cap. “Unidentified” does not mean the CPU was proved to use FMA, or that exact
-agreement with that build was established. The process-local result is keyed
-by optimization, IPP/exactness and rounding controls. These bounded probes do
-not compute user images on CPU. Copy paths retain exact comparison.
+The GPU uses a fixed fused multiply-add evaluation order for float gray, YUV
+and YCrCb. This order is independent of the linked CPU build and its
+optimization settings. The scaled bound above covers differences in rounding
+between these evaluation orders on the tested finite input domain.
 
 Directed fixtures include unit/255 scales and mixed signed values through
 `2*65535`, short rows, vector-boundary widths and pitched ROIs. Their results
@@ -96,17 +85,19 @@ catchable `StsNotImplemented` on HIP, including default/`None` streams.
 Callers retain images and order producers and consumers; the runtime retains
 its modules and lookup tables. See [resource lifetime][resource-cleanup].
 
-Warm operations support graph capture. Follow the shared [Graph resources][graph-release]
-contract before releasing capture holds; this includes completion and coordination
-across all participating threads and contexts.
+Warm operations support graph capture. Each native graph owns its captured runtime
+resources through in-flight replays. Retain caller-owned images throughout every
+later replay that uses them. `releaseGraphResources()` collects retired owners
+outside capture. See the shared [Graph resources][graph-release] contract.
 
 Accuracy tests cover every admitted code/depth pair, boundary colours, short
 axes and SIMD/block-boundary widths, pitched ROIs, output guards, refusals and
 lookup-table stream/capture lifetime. CUDA Python numerical tests require an
 actual CUDA build; HIP binding tests check the documented safe refusals.
 OpenCV performance tests provide representative family/depth cases with warmup;
-compilation and allocation are excluded. Public-call wall time includes host
-submission and synchronization; it is not isolated kernel or graph time.
+Compilation and output allocation occur before timing. Timed public calls include
+per-submission temporary allocations, table preparation and upload, host submission
+and stream completion. See [performance tests][performance-tests].
 
 
 <a id="conversion-codes"></a>
@@ -239,10 +230,12 @@ also accepted; aliases do not add conversions. Depth support is specific to each
 <!--
 @cond
 -->
+[performance-tests]: validation.markdown#performance-tests
 [resource-cleanup]: maintenance.markdown#cleanup
 [graph-release]: maintenance.markdown#graph-release
 <!--
 @endcond
+[performance-tests]: @ref triton_performance_tests
 [resource-cleanup]: @ref cleanup
 [graph-release]: @ref triton_graph_release
 @cond

@@ -12,6 +12,7 @@
 #include <csignal>
 #include <dirent.h>
 #include <fstream>
+#include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -38,7 +39,7 @@ int main(int argc, char **argv)
 try
 {
     using namespace cv_triton_runtime;
-    require(argc == 3, "expected Python executable and temporary directory");
+    require(argc == 4, "expected Python executable, temporary directory and compile helper");
     require(sha256_hex("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
             "SHA-256 known-answer vector");
     Json value;
@@ -52,6 +53,9 @@ try
     key.constexprs = {{"CN", 3}};
     key.cfg = {1, 256, 4, 3, 0};
     key.toolchain.source_sha256 = sha256_hex("source");
+    key.toolchain.toolchain_id = sha256_hex("compiler");
+    require(sha256_file(argv[3], key.toolchain.helper_sha256), "hashing real helper");
+    key.toolchain.driver_version = 12080;
     const std::string text = key.text();
     const std::string request = make_request(key, "/source.py", argv[2]);
     require(json_parse(request, value, why), "request JSON");
@@ -63,8 +67,42 @@ try
     changed.toolchain.source_sha256 = sha256_hex("new source");
     require(changed.text() != text, "source identity changes key");
     changed = key;
-    changed.target = {"hip", 936, 64};
+    changed.toolchain.toolchain_id = sha256_hex("patched compiler");
+    require(changed.text() != text, "compiler distribution invalidates the key");
+    changed.toolchain.helper_sha256 = sha256_hex("edited helper");
+    changed.toolchain.driver_version++;
+    require(changed.text() != text, "helper and driver invalidate the key");
+    changed = key;
+    changed.target = {"hip", "gfx936", 64};
     require(changed.text() != text, "backend/target changes key");
+
+    HelperCommand hipHelper;
+    hipHelper.python = argv[1];
+    hipHelper.helper = argv[3];
+    hipHelper.timeout_s = 5;
+    const std::string missingSource = std::string(argv[2]) + "/missing-kernel.py";
+    std::string previousTargetKey;
+    for (const char *arch : {"gfx90a", "gfx942", "gfx90a:sramecc+:xnack-", "gfx90a:sramecc+:xnack+"})
+    {
+        changed.target.arch = arch;
+        const std::string hipRequest = make_request(changed, missingSource, argv[2]);
+        require(json_parse(hipRequest, value, why) &&
+                    key_text_from_json(*value.get("key"), rebuilt, why) && rebuilt == changed.text(),
+                "C++ preserves the complete HIP target");
+        require(rebuilt != previousTargetKey, "HIP architectures and feature modes use separate cache keys");
+        previousTargetKey = rebuilt;
+        const CompileOutcome outcome = run_request(hipHelper, hipRequest);
+        require(outcome.kind == "source_mismatch" &&
+                    outcome.response.find(key_digest(changed)) != std::string::npos,
+                "Python helper agrees on HIP target and key before opening source");
+    }
+    changed.target.arch = "gfx90a:xnack";
+    const std::string invalidTarget = make_request(changed, missingSource, argv[2]);
+    require(json_parse(invalidTarget, value, why) &&
+                !key_text_from_json(*value.get("key"), rebuilt, why),
+            "C++ rejects malformed HIP target");
+    require(run_request(hipHelper, invalidTarget).kind == "invalid_request",
+            "Python helper rejects malformed HIP target");
 
     Manifest manifest;
     manifest.compiler = "triton-3.6.0";
@@ -97,6 +135,38 @@ try
             "response bound to exact request bytes");
     Manifest absent;
     require(!verify_artifact(argv[2], text, absent, why), "incomplete artifact refused");
+    const std::string responseDir = std::string(argv[2]) + "/" + key_digest(key);
+    require(::mkdir(responseDir.c_str(), 0700) == 0, "helper response budget fixture");
+    std::ofstream(responseDir + "/manifest.json") << std::string(256, ' ');
+    const std::string oversizedResponse =
+        "{\"protocol\":" + json_quote(COMPILE_PROTOCOL) +
+        ",\"request_sha256\":" + json_quote(sha256_hex(request)) +
+        ",\"status\":\"compiled\",\"key_digest\":" + json_quote(key_digest(key)) +
+        ",\"artifact_dir\":" + json_quote(responseDir) +
+        ",\"manifest_sha256\":" + json_quote(sha256_hex(std::string(256, ' '))) + "}";
+    require(!verify_response(request, oversizedResponse, dir, status, why, nullptr, 64) &&
+                why == "manifest exceeds the artifact budget or is not a regular file",
+            "helper response uses the loader's budget before hashing the manifest");
+    const std::string cache = std::string(argv[2]) + "/budget";
+    const std::string artifact = cache + "/" + std::string(64, 'a');
+    const std::string staging = cache + "/.tmp-" + std::string(64, 'a') + "-abandoned";
+    require(::mkdir(cache.c_str(), 0700) == 0 && ::mkdir(artifact.c_str(), 0700) == 0 &&
+                ::mkdir(staging.c_str(), 0700) == 0, "cache budget fixture");
+    std::ofstream(artifact + "/manifest.json") << std::string(256, ' ');
+    std::ofstream(staging + "/kernel.cubin") << "incomplete";
+    std::ofstream(cache + "/.cache-budget") << "1024";
+    require(cache_budget_bytes("") == (std::size_t{1} << 30) && cache_budget_bytes("064") == 64 &&
+                !cache_budget_bytes("-1") && !cache_budget_bytes("12x") && !cache_budget_bytes("0"),
+            "cache budget accepts positive byte counts");
+    require(!verify_artifact(artifact, text, absent, why, 64) &&
+                why == "manifest exceeds the artifact budget or is not a regular file",
+            "disk artifact is rejected before reading an oversized manifest");
+    hipHelper.env = {"OPENCV_TRITON_CACHE_MAX_BYTES=64"};
+    require(maintain_cache(hipHelper, cache, 64).ok(), "apply a reduced budget without compiling");
+    std::string applied;
+    require(read_file(cache + "/.cache-budget", applied) && applied == "64" &&
+                ::access(artifact.c_str(), F_OK) != 0 && ::access(staging.c_str(), F_OK) != 0,
+            "reduced budget evicts old oversized artifacts and abandoned staging");
     HelperCommand command;
     command.python = "/nonexistent/triton-test-python";
     command.helper = "/nonexistent/helper.py";
@@ -147,8 +217,9 @@ try
     };
     const std::string normal =
         "assert sys.argv[1] == '--request'\nassert sys.stdin.buffer.read() == b''\n"
+        "assert sys.argv[2].startswith('/proc/self/fd/')\n"
         "raw = open(sys.argv[2], 'rb').read()\n"
-        "print(json.dumps({'protocol': 'opencv-triton-compile/1', 'request_sha256': hashlib.sha256(raw).hexdigest(), "
+        "print(json.dumps({'protocol': 'opencv-triton-compile/2', 'request_sha256': hashlib.sha256(raw).hexdigest(), "
         "'status': 'error', 'error': {'kind': 'cpu_control', 'message': 'response received'}}), flush=True)\n";
     control("normal-request-file", normal, 2.0, "cpu_control", 0);
     control("response-before-delayed-exit", normal + "os.close(1)\ntime.sleep(.05)\n", 2.0,

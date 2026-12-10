@@ -8,9 +8,9 @@
 // file and re-run the port. Exactly one of the two is compiled into a build (CMakeLists.txt).
 //
 // What differs from the CUDA file, and why -- everything else is the same code:
-//   * Target: backend "hip", numeric gfx architecture and warp size queried from the device.
-//     BW1000 uses gfx936/wave64; W7900D uses gfx1100/wave32. Letter-suffix targets such as
-//     gfx90a cannot be represented by this key and are rejected.
+//   * Target: backend "hip", gfx target ID and warp size queried from the device.
+//     BW1000 uses gfx936/wave64; W7900D uses gfx1100/wave32. The key keeps the complete
+//     device target ID, including letter suffixes and reported feature flags.
 //   * Kernels: kernels/<op>_cpu_hip.py where the CUDA source calls a libdevice primitive
 //     the HIP compiler lacks; tools/make_kernels_cpu_hip.py derives resize, cvtColor
 //     and warpAffine sources and rejects stale copies.
@@ -46,6 +46,7 @@
 #include <sys/stat.h>
 
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#include <unistd.h>
 namespace cv
 {
 namespace triton
@@ -62,6 +63,7 @@ namespace ref = cv_triton_resize;
 struct Config
 {
     std::string resources, kernels, helper, cache, python, pythonpath, compiler, rocm_path, source_sha256, error;
+    std::string helper_sha256;
     // A second kernels source: one file per operator, because a compile key names the file it
     // is compiled from and its sha256, and putting both operators in one file would make
     // every resize edit invalidate every cached cvtColor artifact and vice versa.
@@ -166,6 +168,8 @@ const Config &config()
         const std::string t = envStr("OPENCV_TRITON_COMPILE_TIMEOUT");
         if (!t.empty())
             k.timeout_s = std::atof(t.c_str());
+        if (k.error.empty() && !sha256_file(k.helper, k.helper_sha256))
+            k.error = "cannot read " + k.helper;
         if (k.error.empty() && !sha256_file(k.kernels, k.source_sha256))
             k.error = "cannot read " + k.kernels;
         if (k.cvt_error.empty() && !sha256_file(k.cvt_kernels, k.cvt_source_sha256))
@@ -190,6 +194,15 @@ HelperCommand helperCommand(const Config &c)
              "TMPDIR=" + c.cache,
              "ROCM_PATH=" + c.rocm_path,   // the hip compiler finds clang and its device libraries through this
              "HIP_VISIBLE_DEVICES=", "ROCR_VISIBLE_DEVICES=", "CUDA_VISIBLE_DEVICES=", "LC_ALL=C"};   // no device
+    for (const char *name : {"TRITON_PTXAS_PATH", "TRITON_PTXAS_BLACKWELL_PATH"})
+    {
+        const std::string value = envStr(name);
+        if (!value.empty())
+            h.env.push_back(std::string(name) + "=" + value);
+    }
+    const std::string budget = envStr("OPENCV_TRITON_CACHE_MAX_BYTES");
+    if (!budget.empty())
+        h.env.push_back("OPENCV_TRITON_CACHE_MAX_BYTES=" + budget);
     return h;
 }
 // ---------------------------------------------------------------------- HIP
@@ -208,25 +221,44 @@ Status error(Reason r, const std::string &msg)
     return s;
 }
 
+void cleanupError(const std::string &message);
+
 struct CtxGuard
 {
     bool pushed = false, valid = false;
-    explicit CtxGuard(hipCtx_t c)
+    hipCtx_t previous = nullptr;
+    int previousDevice = -1;
+
+    explicit CtxGuard(hipCtx_t context)
     {
-        hipCtx_t cur = nullptr;
-        if (hipCtxGetCurrent(&cur) != hipSuccess)
+        if (hipCtxGetCurrent(&previous) != hipSuccess)
             return;
-        if (c && cur == c)
+        if (context && previous == context)
             valid = true;
-        else if (c)
-            valid = pushed = hipCtxPushCurrent(c) == hipSuccess;
+        else if (context && hipGetDevice(&previousDevice) == hipSuccess)
+            valid = pushed = hipCtxPushCurrent(context) == hipSuccess;
     }
     ~CtxGuard()
     {
-        if (pushed)
+        if (!pushed)
+            return;
+        hipCtx_t popped = nullptr;
+        const hipError_t pop = hipCtxPopCurrent(&popped);
+        if (pop != hipSuccess)
+            cleanupError("hipCtxPopCurrent: " + hipErr(pop));
+        int currentDevice = -1;
+        if (hipGetDevice(&currentDevice) != hipSuccess || currentDevice != previousDevice)
         {
-            hipCtx_t p;
-            (void)hipCtxPopCurrent(&p);
+            const hipError_t restored = hipSetDevice(previousDevice);
+            if (restored != hipSuccess)
+                cleanupError("hipSetDevice during context restoration: " + hipErr(restored));
+        }
+        hipCtx_t current = nullptr;
+        if (hipCtxGetCurrent(&current) != hipSuccess || current != previous)
+        {
+            const hipError_t restored = hipCtxSetCurrent(previous);
+            if (restored != hipSuccess)
+                cleanupError("hipCtxSetCurrent during context restoration: " + hipErr(restored));
         }
     }
 };
@@ -348,6 +380,7 @@ bool driverReady()
 // --------------------------------------------------------------- resources
 
 std::atomic<long long> g_module_frees{0}, g_table_frees{0};
+std::atomic<std::size_t> g_live_table_bytes{0}, g_graph_table_bytes{0};
 
 struct ModuleRes
 {
@@ -412,15 +445,13 @@ struct TableRes
     hipCtx_t ctx = nullptr;
     std::uint64_t gen = 0;
     std::uintptr_t base = 0;
-    bool stream_ordered = false; // cuMemAllocAsync memory: freed without draining the context
-    std::size_t bytes = 0;
-    std::vector<unsigned char> host; // kept until the resource dies: the async upload reads it
-    hipEvent_t uploaded = nullptr;
-    hipStream_t upload_stream = nullptr;
+    std::vector<unsigned char> host;
+    hipEvent_t completed = nullptr;
+    bool recorded = false, allocated = false, captured = false, cleanup_failed = false;
+    bool had_error = false;
     std::map<std::string, std::size_t> offset;
     int xmax = 0, kx = 0, ky = 0;
-    bool upload_started = false, upload_recorded = false, cleanup_failed = false;
-    bool had_error = false;
+
     bool failed() const
     {
         return had_error;
@@ -431,14 +462,30 @@ struct TableRes
             cleanupError(message);
         had_error = true;
     }
+    void markAllocated(bool inGraph)
+    {
+        allocated = true;
+        captured = inGraph;
+        (captured ? g_graph_table_bytes : g_live_table_bytes).fetch_add(host.size());
+    }
+    bool forget()
+    {
+        (captured ? g_graph_table_bytes : g_live_table_bytes).fetch_sub(host.size());
+        ++g_table_frees;
+        return true;
+    }
     bool release()
     {
+        if (!allocated)
+            return true;
+        // The driver owns captured alloc/free nodes. The graph user object
+        // keeps the upload source alive through its last executable and replay.
+        if (captured)
+            return forget();
+
         const ContextLife life = contextLife(ctx, gen);
         if (life == ContextLife::Gone)
-        {
-            ++g_table_frees;
-            return true;
-        }
+            return forget();
         if (life == ContextLife::Unknown)
         {
             noteError("table context completion unknown");
@@ -447,66 +494,51 @@ struct TableRes
         if (cleanup_failed)
             return false;
         CtxGuard guard(ctx);
-        if (!guard.valid)
+        if (!guard.valid || !recorded)
         {
-            noteError("cannot enter table context");
+            noteError("cannot verify table completion");
             return false;
         }
-        if (upload_started && (!uploaded || !upload_recorded))
-            noteError("upload has no valid completion marker; retained until context destruction");
-        const bool released = releaseUpload(
-            false, life, upload_started, uploaded && upload_recorded,
-            [&]()
-            {
-                const Completion done = eventCompletion(uploaded);
-                if (done == Completion::Error)
-                    had_error = true;
-                return done;
-            },
-            [&]()
-            {
-                const hipError_t result = hipStreamWaitEvent(nullptr, uploaded, 0);
-                if (result != hipSuccess)
-                    noteError("hipStreamWaitEvent during retirement: " + hipErr(result));
-            },
-            [&]()
-            {
-                if (!base)
-                    return true;
-                const hipError_t result = stream_ordered ? hipFreeAsync(reinterpret_cast<void*>(base), nullptr) : hipFree(reinterpret_cast<void*>(base));
-                if (result != hipSuccess)
-                {
-                    cleanup_failed = true;
-                    noteError("table free outcome unknown; held until context destruction: " +
-                              hipErr(result));
-                    return false;
-                }
-                base = 0;
-                return true;
-            },
-            [&]()
-            {
-                if (!uploaded)
-                    return true;
-                const hipError_t result = hipEventDestroy(uploaded);
-                if (result != hipSuccess)
-                {
-                    cleanup_failed = true;
-                    noteError("hipEventDestroy outcome unknown; held until context destruction: " +
-                              hipErr(result));
-                    return false;
-                }
-                uploaded = nullptr;
-                return true;
-            });
-        if (!released)
+        const Completion done = eventCompletion(completed);
+        if (done != Completion::Complete)
+        {
+            if (done == Completion::Error)
+                had_error = true;
             return false;
-        ++g_table_frees;
-        return true;
+        }
+        const hipError_t r = hipEventDestroy(completed);
+        if (r != hipSuccess)
+        {
+            cleanup_failed = true;
+            noteError("table completion event destruction failed: " + hipErr(r));
+            return false;
+        }
+        return forget();
     }
-    std::uintptr_t at(const char *k) const
+
+    void finish(hipStream_t stream)
     {
-        return base + offset.at(k);
+        if (!base)
+            return;
+        hipError_t r = hipFreeAsync(reinterpret_cast<void*>(base), stream);
+        base = 0; // do not retry an uncertain free
+        if (r == hipSuccess && !captured)
+        {
+            r = hipEventCreateWithFlags(&completed, hipEventDisableTiming);
+            if (r == hipSuccess)
+                r = hipEventRecord(completed, stream);
+            recorded = r == hipSuccess;
+        }
+        if (r != hipSuccess)
+        {
+            cleanup_failed = true;
+            noteError("cannot retire table on its submission stream: " + hipErr(r));
+        }
+    }
+    std::uintptr_t at(const char *name) const
+    {
+        const auto found = offset.find(name);
+        return found == offset.end() ? 0 : base + found->second;
     }
 };
 
@@ -540,8 +572,72 @@ template <class T> std::shared_ptr<T> resource()
                                       retired<T>().dispose(value);
                               });
 }
+// The native graph and every executable made from it share this owner.
+struct CaptureResources
+{
+    std::shared_ptr<ModuleRes> module;
+    std::shared_ptr<TableRes> table;
+    CaptureResources *next = nullptr;
+};
+
+std::atomic<CaptureResources *> completedCaptures{nullptr};
+std::atomic<long long> liveCaptures{0};
+
+void captureDestroyed(void *userData)
+{
+    // A driver destructor cannot call driver APIs. Publish without blocking;
+    // a normal host call will release the module reference.
+    auto *owner = static_cast<CaptureResources *>(userData);
+    owner->next = completedCaptures.load();
+    while (!completedCaptures.compare_exchange_weak(owner->next, owner))
+    {
+    }
+    --liveCaptures;
+}
+
+void collectCaptures()
+{
+    CaptureResources *owner = completedCaptures.exchange(nullptr);
+    while (owner)
+    {
+        CaptureResources *next = owner->next;
+        delete owner;
+        owner = next;
+    }
+}
+
+Status retainCapture(hipStream_t stream, const std::shared_ptr<ModuleRes> &module,
+                     const std::shared_ptr<TableRes> &table)
+{
+    hipGraph_t graph = nullptr;
+    hipStreamCaptureStatus captureStatus;
+    hipError_t r = hipStreamGetCaptureInfo_v2(stream, &captureStatus, nullptr, &graph, nullptr, nullptr);
+    if (r != hipSuccess || !graph)
+        return error(Reason::LaunchFailed, "cannot identify the graph recording this launch");
+    auto owner = std::make_unique<CaptureResources>(CaptureResources{module, table});
+    hipUserObject_t object = nullptr;
+    r = hipUserObjectCreate(&object, owner.get(), captureDestroyed, 1, hipUserObjectNoDestructorSync);
+    if (r != hipSuccess)
+        return error(Reason::LaunchFailed, "hipUserObjectCreate: " + hipErr(r));
+    ++liveCaptures;
+    owner.release();
+    r = hipGraphRetainUserObject(graph, object, 1, hipGraphUserObjectMove);
+    if (r != hipSuccess)
+    {
+        const hipError_t release = hipUserObjectRelease(object, 1);
+        if (release != hipSuccess)
+            cleanupError("hipUserObjectRelease: " + hipErr(release));
+        return error(Reason::LaunchFailed, "hipGraphRetainUserObject: " + hipErr(r));
+    }
+    Status ok;
+    ok.code = Code::Prepared;
+    return ok;
+}
+
 void retryRetired(bool skip)
 {
+    if (!skip)
+        collectCaptures();
     retired<TableRes>().retry(skip);
     retired<ModuleRes>().retry(skip);
 }
@@ -590,23 +686,13 @@ template <class V> struct Lru
     }
 };
 
-// Resources a captured graph depends on. A graph outlives the call that recorded it, so the
-// module binary and the table buffers must outlive it too -- and the caches cannot guarantee
-// that, since an eviction may happen before the graph is ever launched.
-struct CapturePin
-{
-    hipCtx_t ctx = nullptr;
-    std::uint64_t gen = 0;
-    std::vector<std::shared_ptr<void>> keep;
-};
-// The device facts the compile key names, read once per ordinal: the gfx number (the key's
-// integer arch) and the wave size.
+// The device facts the compile key names, read once per ordinal: the complete
+// gfx target ID (including feature modes) and the wave size.
 struct DevInfo
 {
     bool ok = false;
-    int arch = 0;                // numeric gfx suffix, e.g. 936 or 1100
     int warp = 64;
-    std::string arch_name, why;
+    std::string arch, why;
 };
 
 DevInfo queryDevice(int device)
@@ -616,19 +702,13 @@ DevInfo queryDevice(int device)
     std::memset(&p, 0, sizeof p);
     const hipError_t r = hipGetDeviceProperties(&p, device);
     if (r != hipSuccess) { d.why = "hipGetDeviceProperties: " + hipErr(r); return d; }
-    d.arch_name = p.gcnArchName;
+    d.arch = p.gcnArchName;
     d.warp = p.warpSize > 0 ? p.warpSize : 64;
-    const std::string& n = d.arch_name;
-    std::size_t i = 3;
-    long v = 0;
-    if (n.compare(0, 3, "gfx") != 0) { d.why = "unrecognised architecture name '" + n + "'"; return d; }
-    for (; i < n.size() && std::isdigit(static_cast<unsigned char>(n[i])); ++i) v = v * 10 + (n[i] - '0');
-    if (i == 3 || (i < n.size() && n[i] != ':'))
+    if (!validHipArch(d.arch))
     {
-        d.why = "architecture '" + n + "' has no integer gfx number, so the compile key cannot name it";
+        d.why = "unrecognised architecture name '" + d.arch + "'";
         return d;
     }
-    d.arch = static_cast<int>(v);
     d.ok = true;
     return d;
 }
@@ -638,10 +718,9 @@ struct State
     std::map<int, DevInfo> devices;
     std::mutex mu;
     Lru<ModuleRes> modules{64};
-    Lru<TableRes> tables{256};
+    std::map<hipDevice_t, hipMemPool_t> tablePools;
     std::list<Pending> pending;
     std::list<Pending> failed_events;     // completion proven; never retry an uncertain destroy
-    std::vector<CapturePin> capture_pins; // held until releaseCapturePins(), see there
     detail::RuntimeStats st;
     std::map<std::string, std::shared_ptr<std::mutex>> compile_mu;
     bool poison = false;
@@ -651,6 +730,84 @@ State &S()
 {
     static State *s = new State(); // never destroyed: process exit may follow HIP teardown
     return *s;
+}
+
+constexpr std::size_t tablePoolCapacity = 32 * 1024 * 1024;
+
+std::size_t tablePoolRetention()
+{
+    static const std::size_t budget = []
+    {
+        const std::string value = envStr("OPENCV_TRITON_TABLE_POOL_RETAIN_BYTES");
+        if (value.empty() || value.find_first_not_of("0123456789") != std::string::npos)
+            return tablePoolCapacity;
+        const auto requested = std::strtoull(value.c_str(), nullptr, 10);
+        return requested > tablePoolCapacity ? tablePoolCapacity : static_cast<std::size_t>(requested);
+    }();
+    return budget;
+}
+
+template <class Props>
+auto limitTablePool(Props &props, int) -> decltype(props.maxSize = tablePoolCapacity, bool())
+{
+    props.maxSize = tablePoolCapacity;
+    return true;
+}
+
+template <class Props>
+bool limitTablePool(Props &, long)
+{
+    return false; // This SDK cannot specify a hard pool limit.
+}
+
+hipMemPool_t tablePool(std::uint64_t retain)
+{
+    hipDevice_t device;
+    if (hipCtxGetDevice(&device) != hipSuccess)
+        return nullptr;
+
+    State &s = S();
+    std::lock_guard<std::mutex> lock(s.mu);
+    const auto slot = s.tablePools.emplace(device, nullptr);
+    hipMemPool_t &pool = slot.first->second;
+    if (slot.second)
+    {
+        // A device-scoped pool lives with the runtime. It holds storage only.
+        hipMemPoolProps props{};
+        props.allocType = hipMemAllocationTypePinned;
+        props.location.type = hipMemLocationTypeDevice;
+        props.location.id = device;
+        if (limitTablePool(props, 0))
+        {
+            hipMemPool_t created = nullptr;
+            if (hipMemPoolCreate(&created, &props) == hipSuccess)
+            {
+                if (hipMemPoolSetAttribute(created, hipMemPoolAttrReleaseThreshold, &retain) == hipSuccess)
+                    pool = created;
+                else
+                    (void)hipMemPoolDestroy(created);
+            }
+        }
+    }
+    return pool;
+}
+
+hipError_t allocateTableMemory(void **base, std::size_t bytes, hipStream_t stream)
+{
+    const std::size_t retain = recordingCapture ? 0 : tablePoolRetention();
+    // A request exactly at the pool limit can round up to a second backing
+    // block on HIP. Leave such requests to the stream's current allocator.
+    if (retain != 0 && bytes < tablePoolCapacity)
+    {
+        if (hipMemPool_t pool = tablePool(retain))
+        {
+            const hipError_t result = hipMallocFromPoolAsync(base, bytes, pool, stream);
+            if (result != hipErrorOutOfMemory && result != hipErrorNotSupported)
+                return result;
+        }
+    }
+    // Overflow and graph-owned allocations follow the original stream path.
+    return hipMallocAsync(base, bytes, stream);
 }
 
 // Counts only. The caller's vector is destroyed AFTER it releases the state mutex: unloading a
@@ -679,68 +836,24 @@ bool capturing(hipStream_t stream)
     return hipStreamIsCapturing(stream, &st) == hipSuccess && st != hipStreamCaptureStatusNone;
 }
 
-// Finish a launch: publish the counters and keep whatever the launch reads alive.
-//
-// Two regimes, and they must not be confused:
-//
-//  * normal -- a completion event is recorded and the module/tables move to `pending`; they are
-//    freed once that event signals (reapLocked).
-//
-//  * capturing -- the work is not executing, it is being recorded, so there is no completion to
-//    wait for. Creating an event here would also put a capture-scoped event into `pending`, and
-//    the NEXT capture that waits on it fails with CUDA_ERROR_STREAM_CAPTURE_ISOLATION
-//    during a later capture. The graph produced by
-//    this capture may be launched much later, after the LRU has evicted everything it read, so
-//    the module and tables are PINNED instead of being left to the cache. Without this, a
-//    replay after an eviction would reference an unloaded module or a freed table buffer.
-//
-// Pins are released only by releaseCapturePins(). CUDA gives no notification when the caller
-// destroys a graph, so the caller releases references after graph use. Retained storage
-// includes the compiled modules and device tables for every distinct captured key.
-// `tab2` is a SECOND table set for the same launch: cvtColor's Xyz/Lab/Luv codes read the small
-// sdiv/hdiv set and their own 2.3 MB family set in the same kernel, and both must be kept alive
-// exactly as long as `tab`. Null for every other caller.
+// Non-captured work is tracked by a completion event. Captured work
+// already has a native graph owner before its kernel is recorded.
 Status finishLaunch(State &s, hipCtx_t ctx, std::uint64_t gen, hipStream_t stream,
-                    const std::shared_ptr<ModuleRes> &mod, const std::shared_ptr<TableRes> &tab,
-                    const std::string &route, const std::string &key, const std::string &artifact,
-                    const std::shared_ptr<TableRes> &tab2 = nullptr)
+                    const std::shared_ptr<ModuleRes> &mod,
+                    const std::string &route, const std::string &key, const std::string &artifact)
 {
     std::lock_guard<std::mutex> lk(s.mu);
     ++s.st.launches;
     s.st.last_route = route;
-    s.st.last_key = key;
+    s.st.last_key = mod->man.key_text.empty() ? key : mod->man.key_text;
     s.st.last_artifact = artifact;
 
-    if (capturing(stream))
+    if (recordingCapture)
     {
-        CapturePin *pin = nullptr;
-        for (CapturePin &p : s.capture_pins)
-            if (p.ctx == ctx && p.gen == gen)
-            {
-                pin = &p;
-                break;
-            }
-        if (!pin)
-        {
-            s.capture_pins.push_back(CapturePin{ctx, gen, {}});
-            pin = &s.capture_pins.back();
-        }
-        auto add = [&](const std::shared_ptr<void> &r)
-        {
-            if (!r)
-                return;
-            for (const auto &have : pin->keep)
-                if (have.get() == r.get())
-                    return;
-            pin->keep.push_back(r);
-        };
-        add(std::static_pointer_cast<void>(mod));
-        add(std::static_pointer_cast<void>(tab));
-        add(std::static_pointer_cast<void>(tab2));
-        s.st.capture_pin_holds = static_cast<long long>(pin->keep.size());
-        s.st.capture_launches++;
+        ++s.st.capture_launches;
         Status ok;
-        ok.code = Code::Submitted; // Status{} is Code::Unsupported, not "success"
+        ok.code = Code::Submitted;
+        ok.submitted = true;
         return ok;
     }
 
@@ -759,10 +872,6 @@ Status finishLaunch(State &s, hipCtx_t ctx, std::uint64_t gen, hipStream_t strea
         hold.gen = gen;
         hold.done = nullptr;
         hold.keep.push_back(mod);
-        if (tab)
-            hold.keep.push_back(tab);
-        if (tab2)
-            hold.keep.push_back(tab2);
         s.pending.push_back(std::move(hold));
         s.st.pending = static_cast<long long>(s.pending.size());
         cleanupError("completion marker failed; resources held until context destruction: " +
@@ -776,10 +885,6 @@ Status finishLaunch(State &s, hipCtx_t ctx, std::uint64_t gen, hipStream_t strea
     p.gen = gen;
     p.done = done;
     p.keep.push_back(mod);
-    if (tab)
-        p.keep.push_back(tab);
-    if (tab2)
-        p.keep.push_back(tab2);
     s.pending.push_back(std::move(p));
     s.st.pending = static_cast<long long>(s.pending.size());
     Status ok;
@@ -901,9 +1006,47 @@ Status currentContext(int device, hipCtx_t &ctx, std::uint64_t &gen)
 
 // ---------------------------------------------------------------- modules
 
-std::shared_ptr<ModuleRes> moduleFor(const KernelKey &key, hipCtx_t ctx, std::uint64_t gen,
+std::shared_ptr<ModuleRes> moduleFor(KernelKey key, hipCtx_t ctx, std::uint64_t gen,
                                      Status &st, const std::string &kernels_source)
 {
+    const Config &c = config();
+    static const CompileOutcome identity = [&]()
+    {
+        if (::access(c.python.c_str(), X_OK) == 0)
+            return identify_toolchain(helperCommand(c), c.cache, key.target.backend);
+
+        // An installed cache can be deployed without Python. Select only its
+        // explicitly pinned toolchain, or the one recorded at configure time.
+        CompileOutcome installed;
+        installed.toolchain_id = envStr("OPENCV_TRITON_TOOLCHAIN_ID");
+        if (installed.toolchain_id.empty() && c.pythonpath == OPENCV_TRITON_PYTHONPATH_DEFAULT)
+            installed.toolchain_id = OPENCV_TRITON_TOOLCHAIN_ID_DEFAULT;
+        installed.status = is_sha256(installed.toolchain_id)
+                               ? Status{Code::Prepared, Reason::None, {}}
+                               : error(Reason::ToolchainUnavailable, "no installed compiler identity");
+        return installed;
+    }();
+    if (!identity.status.ok())
+    {
+        st = identity.status;
+        return nullptr;
+    }
+    static const std::size_t budget = cache_budget_bytes(envStr("OPENCV_TRITON_CACHE_MAX_BYTES"));
+    static const Status maintenance = maintain_cache(helperCommand(c), c.cache, budget);
+    if (!maintenance.ok())
+    {
+        st = maintenance;
+        return nullptr;
+    }
+    static const int driverVersion = []()
+    {
+        int version = 0;
+        (void)hipDriverGetVersion(&version);
+        return version;
+    }();
+    key.toolchain.toolchain_id = identity.toolchain_id;
+    key.toolchain.helper_sha256 = c.helper_sha256;
+    key.toolchain.driver_version = driverVersion;
     State &s = S();
     const std::string text = key.text();
     const std::string mk = std::to_string(gen) + "|" + text;
@@ -929,35 +1072,53 @@ std::shared_ptr<ModuleRes> moduleFor(const KernelKey &key, hipCtx_t ctx, std::ui
             return m;
         }
     }
-    const Config &c = config();
     const std::string dir = c.cache + "/" + key_digest(key);
     Manifest man;
     std::string why;
-    bool from_disk = verify_artifact(dir, text, man, why);
+    CacheLock cacheLock;
+    if (!cacheLock.acquire(c.cache, false))
+    {
+        st = error(Reason::CompileFailed, "cannot lock the artifact cache");
+        return nullptr;
+    }
+    bool from_disk = verify_artifact(dir, text, man, why, budget);
     if (!from_disk)
     {
-        if (isDir(dir))
+        // Recheck after upgrading. Another process may have published this
+        // key while we waited for exclusive ownership of the cache.
+        if (!cacheLock.acquire(c.cache, true))
         {
-            std::lock_guard<std::mutex> lk(s.mu);
-            ++s.st.disk_rejected;
-        }
-        CompileOutcome o = compile_key(helperCommand(c), key, kernels_source, c.cache);
-        if (!o.status.ok())
-        {
-            st = o.status;
+            st = error(Reason::CompileFailed, "cannot lock the artifact cache for publication");
             return nullptr;
         }
+        from_disk = verify_artifact(dir, text, man, why, budget);
+        if (!from_disk)
         {
-            std::lock_guard<std::mutex> lk(s.mu);
-            if (o.kind == "compiled")
-                ++s.st.helper_compiles;
-            else
-                ++s.st.helper_cached;
-        }
-        if (!verify_artifact(o.artifact_dir, text, man, why))
-        {
-            st = error(Reason::ManifestInvalid, why);
-            return nullptr;
+            if (isDir(dir))
+            {
+                std::lock_guard<std::mutex> lk(s.mu);
+                ++s.st.disk_rejected;
+            }
+            HelperCommand command = helperCommand(c);
+            command.cache_lock_fd = cacheLock.fd();
+            CompileOutcome o = compile_key(command, key, kernels_source, c.cache, budget);
+            if (!o.status.ok())
+            {
+                st = o.status;
+                return nullptr;
+            }
+            {
+                std::lock_guard<std::mutex> lk(s.mu);
+                if (o.kind == "compiled")
+                    ++s.st.helper_compiles;
+                else
+                    ++s.st.helper_cached;
+            }
+            if (!verify_artifact(o.artifact_dir, text, man, why, budget))
+            {
+                st = error(Reason::ManifestInvalid, why);
+                return nullptr;
+            }
         }
     }
     if (!launch_abi_ok(man, why))
@@ -971,6 +1132,9 @@ std::shared_ptr<ModuleRes> moduleFor(const KernelKey &key, hipCtx_t ctx, std::ui
         st = error(Reason::ManifestInvalid, "binary changed after verification");
         return nullptr;
     }
+    if (from_disk)
+        touch_cached_artifact(dir);
+    cacheLock.release();
     auto m = resource<ModuleRes>();
     m->ctx = ctx;
     m->gen = gen;
@@ -1075,66 +1239,78 @@ void buildTables(const Normalized &n, TableRes &t)
         t.host.resize(16);
 }
 
-std::shared_ptr<TableRes> tablesFor(const Normalized &n, hipCtx_t ctx, std::uint64_t gen,
-                                    hipStream_t stream, Status &st)
+struct TableUse
 {
-    State &s = S();
-    char key[256];
-    std::snprintf(key, sizeof key, "%llu|%d|%d|%d|%d|%d|%a|%a|%d|%d|%d",
-                  static_cast<unsigned long long>(gen), static_cast<int>(n.route.kind), n.src_h,
-                  n.src_w, n.dst_h, n.dst_w, n.inv_y, n.inv_x, static_cast<int>(n.type),
-                  n.route.area_mode ? 1 : 0, n.channels);
-    bool poison;
+    hipStream_t stream;
+    std::shared_ptr<TableRes> table;
+
+    explicit TableUse(hipStream_t stream_) : stream(stream_) {}
+    ~TableUse()
     {
-        std::lock_guard<std::mutex> lk(s.mu);
-        if (auto t = s.tables.get(key))
+        if (table)
+            table->finish(stream);
+    }
+
+    Status upload(hipCtx_t ctx, std::uint64_t gen)
+    {
+        TableRes &t = *table;
+        t.ctx = ctx;
+        t.gen = gen;
+        if (recordingCapture)
         {
-            ++s.st.table_hits;
-            if (t->upload_stream != stream)
-            {
-                const hipError_t r =
-                    hipStreamWaitEvent(stream, t->uploaded, 0); // upload -> this launch
-                if (r != hipSuccess)
-                {
-                    st = error(Reason::LaunchFailed, "hipStreamWaitEvent: " + hipErr(r));
-                    return nullptr;
-                }
-                ++s.st.cross_stream_waits;
-            }
-            return t;
+            // Attach before recording the upload so partial/failed captures
+            // cannot leave a copy node referring to freed host bytes.
+            Status status = retainCapture(stream, {}, table);
+            if (!status.ok())
+                return status;
         }
-        poison = s.poison;
+
+        void* base = nullptr;
+        hipError_t r = allocateTableMemory(&base, t.host.size(), stream);
+        if (r != hipSuccess)
+            return error(Reason::DeviceAlloc, "stream-ordered table allocation: " + hipErr(r));
+        t.base = reinterpret_cast<std::uintptr_t>(base);
+        t.markAllocated(recordingCapture);
+
+        bool poison;
+        {
+            State &s = S();
+            std::lock_guard<std::mutex> lk(s.mu);
+            poison = s.poison;
+        }
+        if (poison)
+            r = hipMemsetD8Async(base, 0xFF, t.host.size(), stream);
+        if (r == hipSuccess)
+            r = hipMemcpyHtoDAsync(base, t.host.data(), t.host.size(), stream);
+        if (r != hipSuccess)
+            return error(Reason::DeviceAlloc, "table upload: " + hipErr(r));
+        State &s = S();
+        std::lock_guard<std::mutex> lk(s.mu);
+        ++s.st.table_uploads;
+        Status ok;
+        ok.code = Code::Prepared;
+        return ok;
     }
-    auto t = resource<TableRes>();
-    t->ctx = ctx;
-    t->gen = gen;
-    buildTables(n, *t);
-    t->bytes = t->host.size();
-    t->upload_stream = stream;
-    hipDevice_t dev;
-    int pools = 0;
-    if (hipCtxGetDevice(&dev) == hipSuccess)
-        (void)hipDeviceGetAttribute(&pools, hipDeviceAttributeMemoryPoolsSupported, dev);
-    t->stream_ordered = pools != 0;
-    void* dptr = nullptr;
-    hipError_t r = t->stream_ordered ? hipMallocAsync(&dptr, t->bytes, stream) : hipMalloc(&dptr, t->bytes);
-    t->base = reinterpret_cast<std::uintptr_t>(dptr);
-    if (r == hipSuccess && poison) r = hipMemsetD8Async(dptr, 0xFF, t->bytes, stream);
-    if (r == hipSuccess) { t->upload_started = true; r = hipMemcpyHtoDAsync(dptr, t->host.data(), t->bytes, stream); }
-    if (r == hipSuccess) r = hipEventCreateWithFlags(&t->uploaded, hipEventDisableTiming);
-    if (r == hipSuccess) { r = hipEventRecord(t->uploaded, stream); t->upload_recorded = r == hipSuccess; }
-    if (r != hipSuccess)
+
+    std::uintptr_t at(const char *name) const
     {
-        st = error(Reason::DeviceAlloc, "table upload: " + hipErr(r));
-        return nullptr;
+        return table ? table->at(name) : 0;
     }
-    t->upload_stream = stream;
-    std::vector<std::shared_ptr<TableRes>> ev;
-    std::lock_guard<std::mutex> lk(s.mu);
-    ++s.st.table_uploads;
-    s.tables.put(key, t, ev);
-    countEvicted(ev, s.st.table_evictions, s.st.deferred);
-    return t;
+};
+
+Status finishTableUse(Status status, TableUse &use)
+{
+    if (use.table)
+    {
+        use.table->finish(use.stream);
+        if (status.ok() && use.table->failed())
+        {
+            Status cleanup = error(Reason::LaunchFailed, "stream-ordered table release failed");
+            cleanup.submitted = status.submitted;
+            return cleanup;
+        }
+    }
+    return status;
 }
 
 // ----------------------------------------------------------------- launch
@@ -1147,9 +1323,16 @@ struct Arg
     float f = 0;
 };
 
-Status launch(const ModuleRes &m, const std::map<std::string, Arg> &args, const unsigned grid[3],
-              hipStream_t stream)
+Status launch(const std::shared_ptr<ModuleRes> &module, const std::map<std::string, Arg> &args,
+              const unsigned grid[3], hipStream_t stream)
 {
+    if (recordingCapture)
+    {
+        const Status status = retainCapture(stream, module, {});
+        if (!status.ok())
+            return status;
+    }
+    const ModuleRes &m = *module;
     std::vector<Arg> values(m.man.abi.size());
     std::vector<void *> params(m.man.abi.size());
     for (std::size_t i = 0; i < m.man.abi.size(); ++i)
@@ -1186,73 +1369,13 @@ Status launch(const ModuleRes &m, const std::map<std::string, Arg> &args, const 
     return ok;
 }
 
-// The div tables RGB2HSV_b reads. Keyed by the code, because the hue range (180 or 256)
-// changes hdiv while sdiv stays the same; two codes with the same range share one upload.
-std::shared_ptr<TableRes> cvtTablesFor(const cv_triton_color::HsvTables &hv, int code,
-                                       hipCtx_t ctx, std::uint64_t gen, hipStream_t stream,
-                                       Status &st)
+// Build only the lookup tables actually referenced by this specialization.
+void packHsvTables(TableRes &t, const cv_triton_color::CodeSpec &spec)
 {
-    State &s = S();
-    const std::string key = std::to_string(gen) + "|cvt|" + std::to_string(code);
-    bool poison;
-    {
-        std::lock_guard<std::mutex> lk(s.mu);
-        if (auto t = s.tables.get(key))
-        {
-            ++s.st.table_hits;
-            if (t->upload_stream != stream)
-            {
-                const hipError_t r = hipStreamWaitEvent(stream, t->uploaded, 0);
-                if (r != hipSuccess)
-                {
-                    st = error(Reason::LaunchFailed, "hipStreamWaitEvent: " + hipErr(r));
-                    return nullptr;
-                }
-                ++s.st.cross_stream_waits;
-            }
-            return t;
-        }
-        poison = s.poison;
-    }
-    auto t = resource<TableRes>();
-    t->ctx = ctx;
-    t->gen = gen;
-    pack(t->host, t->offset, "sdiv", hv.sdiv.data(), hv.sdiv.size() * sizeof(int));
-    pack(t->host, t->offset, "hdiv", hv.hdiv.data(), hv.hdiv.size() * sizeof(int));
-    // The Xyz/Lab/Luv kernels take three more table pointers whether or not their op reads them,
-    // so every row needs SOME live address for each: a dead branch that Triton folds away would
-    // never dereference it, but passing 0 would also be wrong the first time a fold did not
-    // happen. Eight bytes of a shared static buffer covers all three.
-    static int dummy = 0;
-    pack(t->host, t->offset, "t32", &dummy, sizeof(int));
-    pack(t->host, t->offset, "t16", &dummy, sizeof(int));
-    pack(t->host, t->offset, "t64", &dummy, sizeof(int));
-    t->bytes = t->host.size();
-    t->upload_stream = stream;
-    hipDevice_t dev;
-    int pools = 0;
-    if (hipCtxGetDevice(&dev) == hipSuccess)
-        (void)hipDeviceGetAttribute(&pools, hipDeviceAttributeMemoryPoolsSupported, dev);
-    t->stream_ordered = pools != 0;
-    void* dptr = nullptr;
-    hipError_t r = t->stream_ordered ? hipMallocAsync(&dptr, t->bytes, stream) : hipMalloc(&dptr, t->bytes);
-    t->base = reinterpret_cast<std::uintptr_t>(dptr);
-    if (r == hipSuccess && poison) r = hipMemsetD8Async(dptr, 0xFF, t->bytes, stream);
-    if (r == hipSuccess) { t->upload_started = true; r = hipMemcpyHtoDAsync(dptr, t->host.data(), t->bytes, stream); }
-    if (r == hipSuccess) r = hipEventCreateWithFlags(&t->uploaded, hipEventDisableTiming);
-    if (r == hipSuccess) { r = hipEventRecord(t->uploaded, stream); t->upload_recorded = r == hipSuccess; }
-    if (r != hipSuccess)
-    {
-        st = error(Reason::DeviceAlloc, "cvtColor table upload: " + hipErr(r));
-        return nullptr;
-    }
-    t->upload_stream = stream;
-    std::vector<std::shared_ptr<TableRes>> ev;
-    std::lock_guard<std::mutex> lk(s.mu);
-    ++s.st.table_uploads;
-    s.tables.put(key, t, ev);
-    countEvicted(ev, s.st.table_evictions, s.st.deferred);
-    return t;
+    const cv_triton_color::HsvTables hsv = spec.hrange == 256 ? cv_triton_color::hsv_tables_full()
+                                                            : cv_triton_color::hsv_tables();
+    pack(t.host, t.offset, "sdiv", hsv.sdiv.data(), hsv.sdiv.size() * sizeof(int));
+    pack(t.host, t.offset, "hdiv", hsv.hdiv.data(), hsv.hdiv.size() * sizeof(int));
 }
 
 bool supportedResizeRoute(ref::Route r)
@@ -1261,55 +1384,11 @@ bool supportedResizeRoute(ref::Route r)
            r == ref::ROUTE_CUBIC || r == ref::ROUTE_AREA_FAST || r == ref::ROUTE_AREA;
 }
 
-// The Xyz/Lab/Luv tables. They are ~2.3 MB in total (the 33^3 Luv grid alone is 1.7 MB), so they
-// get their own upload keyed on the FAMILY rather than the code: BGR2Lab and RGB2Lab read the
-// same bytes, and so do BGR2XYZ/RGB2XYZ and the four reverse codes. Keying by code would upload
-// the same 1.7 MB twice for BGR2Luv and RGB2Luv.
-//
-// The packing order is the contract with the kernel (kernels/cvtcolor_cpu.py: T_GAMMA, T_CBRT,
-// ...) and with cv_triton_color::LabLuvLayout. Both sides are checked by the numeric tests; a
-// mismatch shows up as every pixel being wrong, not as a subtle drift.
-std::shared_ptr<TableRes> labluvTablesFor(int code, hipCtx_t ctx, std::uint64_t gen,
-                                          hipStream_t stream, Status &st)
+// The layout matches the constants used in the Lab/Luv kernels.
+void packLabLuvTables(TableRes &t, const cv_triton_color::CodeSpec &spec)
 {
-    // family: 0 = XYZ (no tables), 1 = Lab/Luv reverse + Lab forward (the small tables),
-    // 2 = Luv forward (the big grid). 2 implies 1, so Luv forward gets both.
-    const cv_triton_color::CodeSpec *spec = cv_triton_color::find(code);
-    // Only Op::Lab and Op::Luv read these tables. Every other op -- and XYZ, whose coefficients
-    // are constexprs -- gets NO table set at all, which matters: this cache is shared with the
-    // per-code sdiv/hdiv sets and is small (256), so uploading a 2.3 MB set for a code that never
-    // reads it would evict live entries and turn a table hit into a load on every call.
-    if (!spec || (spec->op != cv_triton_color::Op::Lab && spec->op != cv_triton_color::Op::Luv))
-        return nullptr;
-    const bool isLuvFwd = spec->op == cv_triton_color::Op::Luv && !spec->inverse;
-    const std::string key = std::to_string(gen) + "|labluv|" + (isLuvFwd ? "2" : "1");
-
-    State &s = S();
-    bool poison;
-    {
-        std::lock_guard<std::mutex> lk(s.mu);
-        if (auto t = s.tables.get(key))
-        {
-            ++s.st.table_hits;
-            if (t->upload_stream != stream)
-            {
-                const hipError_t r = hipStreamWaitEvent(stream, t->uploaded, 0);
-                if (r != hipSuccess)
-                {
-                    st = error(Reason::LaunchFailed, "hipStreamWaitEvent: " + hipErr(r));
-                    return nullptr;
-                }
-                ++s.st.cross_stream_waits;
-            }
-            return t;
-        }
-        poison = s.poison;
-    }
-
+    const bool isLuvFwd = spec.op == cv_triton_color::Op::Luv && !spec.inverse;
     const cv_triton_color::LabLuvTables &tab = cv_triton_color::labluv_tables();
-    auto t = resource<TableRes>();
-    t->ctx = ctx;
-    t->gen = gen;
     // t32: fixed-layout concat, in the order the kernel's offsets name. `pack` aligns each blob
     // to 256 bytes, which happens to match these offsets (they are all multiples of 256 entries
     // x 4 bytes) -- if an offset is ever added that is not, this needs a manual layout instead.
@@ -1324,47 +1403,12 @@ std::shared_ptr<TableRes> labluvTablesFor(int code, hipCtx_t ctx, std::uint64_t 
         std::copy(tab.invgamma.begin(), tab.invgamma.end(), t32.begin() + L::invgamma);
         std::copy(tab.lu.begin(), tab.lu.end(), t32.begin() + L::lu);
         std::copy(tab.lv.begin(), tab.lv.end(), t32.begin() + L::lv);
-        pack(t->host, t->offset, "t32", t32.data(), t32.size() * sizeof(int));
+        pack(t.host, t.offset, "t32", t32.data(), t32.size() * sizeof(int));
     }
-    pack(t->host, t->offset, "t64", tab.lvpl.data(), tab.lvpl.size() * sizeof(long long));
     if (isLuvFwd)
-    {
-        pack(t->host, t->offset, "t16", tab.luvLut.data(), tab.luvLut.size() * sizeof(short));
-    }
-    else
-    {
-        // Luv's LUT is not read by any other code; keep the pointer live with one element so the
-        // argument is never null.
-        static const short one = 0;
-        pack(t->host, t->offset, "t16", &one, sizeof(short));
-    }
-    t->bytes = t->host.size();
-    t->upload_stream = stream;
-
-    hipDevice_t dev;
-    int pools = 0;
-    if (hipCtxGetDevice(&dev) == hipSuccess)
-        (void)hipDeviceGetAttribute(&pools, hipDeviceAttributeMemoryPoolsSupported, dev);
-    t->stream_ordered = pools != 0;
-    void* dptr = nullptr;
-    hipError_t r = t->stream_ordered ? hipMallocAsync(&dptr, t->bytes, stream) : hipMalloc(&dptr, t->bytes);
-    t->base = reinterpret_cast<std::uintptr_t>(dptr);
-    if (r == hipSuccess && poison) r = hipMemsetD8Async(dptr, 0xFF, t->bytes, stream);
-    if (r == hipSuccess) { t->upload_started = true; r = hipMemcpyHtoDAsync(dptr, t->host.data(), t->bytes, stream); }
-    if (r == hipSuccess) r = hipEventCreateWithFlags(&t->uploaded, hipEventDisableTiming);
-    if (r == hipSuccess) { r = hipEventRecord(t->uploaded, stream); t->upload_recorded = r == hipSuccess; }
-    if (r != hipSuccess)
-    {
-        st = error(Reason::DeviceAlloc, "cvtColor Lab/Luv table upload: " + hipErr(r));
-        return nullptr;
-    }
-    t->upload_stream = stream;
-    std::vector<std::shared_ptr<TableRes>> ev;
-    std::lock_guard<std::mutex> lk(s.mu);
-    ++s.st.table_uploads;
-    s.tables.put(key, t, ev);
-    countEvicted(ev, s.st.table_evictions, s.st.deferred);
-    return t;
+        pack(t.host, t.offset, "t16", tab.luvLut.data(), tab.luvLut.size() * sizeof(short));
+    else if (spec.op == cv_triton_color::Op::Luv && spec.inverse)
+        pack(t.host, t.offset, "t64", tab.lvpl.data(), tab.lvpl.size() * sizeof(long long));
 }
 
 } // namespace
@@ -1472,12 +1516,14 @@ Status resize(const ResizeRequest &req, const ExecContext &ex, std::string *rout
     std::shared_ptr<ModuleRes> mod = moduleFor(shape.key, ctx, gen, st, c.kernels);
     if (!mod)
         return st;
-    std::shared_ptr<TableRes> tab;
+    TableUse tables(stream);
     if (n.route.kind != ref::ROUTE_AREA_FAST)
     {
-        tab = tablesFor(n, ctx, gen, stream, st);
-        if (!tab)
-            return st;
+        tables.table = resource<TableRes>();
+        buildTables(n, *tables.table);
+        st = tables.upload(ctx, gen);
+        if (!st.ok())
+            return finishTableUse(st, tables);
     }
 
     const std::size_t es = elem_size(n.type);
@@ -1516,28 +1562,28 @@ Status resize(const ResizeRequest &req, const ExecContext &ex, std::string *rout
     i32("dst_bs", 0);
     if (shape.key.kernel == "_resize_cpu_nearest_kernel")
     {
-        ptr("xofs", tab->at("xofs"));
-        ptr("yofs", tab->at("yofs"));
+        ptr("xofs", tables.at("xofs"));
+        ptr("yofs", tables.at("yofs"));
     }
     else if (n.route.kind == ref::ROUTE_LINEAR || n.route.kind == ref::ROUTE_CUBIC)
     {
-        ptr("xofs", tab->at("xofs"));
-        ptr("ax", tab->at("ax"));
-        ptr("yofs", tab->at("yofs"));
-        ptr("by", tab->at("by"));
-        ptr("byf", tab->at("byf"));
-        i32("xmax", tab->xmax);
+        ptr("xofs", tables.at("xofs"));
+        ptr("ax", tables.at("ax"));
+        ptr("yofs", tables.at("yofs"));
+        ptr("by", tables.at("by"));
+        ptr("byf", tables.at("byf"));
+        i32("xmax", tables.table->xmax);
     }
     else if (n.route.kind == ref::ROUTE_AREA)
     {
-        ptr("xs", tab->at("xs"));
-        ptr("xa", tab->at("xa"));
-        ptr("xc", tab->at("xc"));
-        ptr("ys", tab->at("ys"));
-        ptr("ya", tab->at("ya"));
-        ptr("yc", tab->at("yc"));
-        i32("KX", tab->kx);
-        i32("KY", tab->ky);
+        ptr("xs", tables.at("xs"));
+        ptr("xa", tables.at("xa"));
+        ptr("xc", tables.at("xc"));
+        ptr("ys", tables.at("ys"));
+        ptr("ya", tables.at("ya"));
+        ptr("yc", tables.at("yc"));
+        i32("KX", tables.table->kx);
+        i32("KY", tables.table->ky);
     }
     else // area_fast
     {
@@ -1548,11 +1594,11 @@ Status resize(const ResizeRequest &req, const ExecContext &ex, std::string *rout
         i32("IY", iy);
     }
 
-    st = launch(*mod, a, shape.grid, stream);
-    if (!st.ok())
-        return st;
-    return finishLaunch(s, ctx, gen, stream, mod, tab, ref::route_name(n.route.kind),
-                        shape.key.text(), mod->dir);
+    st = launch(mod, a, shape.grid, stream);
+    if (st.ok())
+        st = finishLaunch(s, ctx, gen, stream, mod, ref::route_name(n.route.kind),
+                          shape.key.text(), mod->dir);
+    return finishTableUse(st, tables);
 }
 
 // ------------------------------------------------------------------- cvtColor
@@ -1566,11 +1612,6 @@ Status cvtColor(const cv_triton_color::Request &req, const ExecContext &ex, std:
     if (!st.ok())
         return st;
     const cv_triton_color::CodeSpec &spec = *n.spec;
-    n.f32_cpu_separate4 =
-        n.f32 &&
-        (spec.op == cv_triton_color::Op::Gray || spec.op == cv_triton_color::Op::Yuv ||
-         spec.op == cv_triton_color::Op::YCrCb) &&
-        cv_triton_color::float_cpu_separate4();
     if (opName)
         *opName = spec.name;
 
@@ -1636,7 +1677,6 @@ Status cvtColor(const cv_triton_color::Request &req, const ExecContext &ex, std:
         // checks each code/depth pair; the helper verifies the kernel's constexpr set.
         {"U16", n.u16 ? 1 : 0},
         {"F32", n.f32 ? 1 : 0},
-        {"F32_CPU_SEPARATE4", n.f32_cpu_separate4 ? 1 : 0},
         {"I0", spec.perm[0]},
         {"I1", spec.perm[1]},
         {"I2", spec.perm[2]},
@@ -1659,7 +1699,8 @@ Status cvtColor(const cv_triton_color::Request &req, const ExecContext &ex, std:
         {"E6", spec.k[6]},
         {"E7", spec.k[7]},
         {"E8", spec.k[8]}};
-    const bool packed = dev.arch == 936 && !n.u16 && !n.f32 && n.cols >= 1024 && n.cols % 4 == 0 &&
+    const bool packed = (dev.arch == "gfx936" || dev.arch.compare(0, 7, "gfx936:") == 0) &&
+        !n.u16 && !n.f32 && n.cols >= 1024 && n.cols % 4 == 0 &&
         req.src.ptr % 4 == 0 && req.dst.ptr % 4 == 0 &&
         req.src.step % 4 == 0 && req.dst.step % 4 == 0 &&
         spec.code == 6 && n.n >= (1LL << 19);
@@ -1677,22 +1718,19 @@ Status cvtColor(const cv_triton_color::Request &req, const ExecContext &ex, std:
     if (!mod)
         return st;
 
-    // The two int[256] tables RGB2HSV_b divides by. They are uploaded through the same
-    // stream-ordered table cache the resize plans use, so a launch can never read one before
-    // its upload completed.
-    cv_triton_color::HsvTables hv = (spec.code == 66 || spec.code == 67)
-                                        ? cv_triton_color::hsv_tables_full()
-                                        : cv_triton_color::hsv_tables();
-    std::shared_ptr<TableRes> tab = cvtTablesFor(hv, spec.code, ctx, gen, stream, st);
-    if (!tab)
-        return st;
-
-    // The Xyz/Lab/Luv table set, for the codes that read one. XYZ has none (its coefficients are
-    // constexprs); the others get the family's tables, and the pointers that family does not use
-    // still resolve to something valid inside the same allocation.
-    std::shared_ptr<TableRes> ltab = labluvTablesFor(spec.code, ctx, gen, stream, st);
-    if (st.code == cv_triton_runtime::Code::Error)
-        return st;
+    using cv_triton_color::Op;
+    TableUse tables(stream);
+    if (spec.op == Op::Hsv || spec.op == Op::Lab || spec.op == Op::Luv)
+    {
+        tables.table = resource<TableRes>();
+        if (spec.op == Op::Hsv)
+            packHsvTables(*tables.table, spec);
+        else
+            packLabLuvTables(*tables.table, spec);
+        st = tables.upload(ctx, gen);
+        if (!st.ok())
+            return finishTableUse(st, tables);
+    }
 
     std::map<std::string, Arg> a;
     auto ptr = [&](const char *k, std::uintptr_t v)
@@ -1711,17 +1749,10 @@ Status cvtColor(const cv_triton_color::Request &req, const ExecContext &ex, std:
     };
     ptr("src", req.src.ptr);
     ptr("dst", req.dst.ptr);
-    ptr("sdiv", tab->at("sdiv"));
-    ptr("hdiv", tab->at("hdiv"));
-    // The three typed table pointers. For a family that reads none of them (every op but
-    // Xyz/Lab/Luv, plus Xyz which has no table at all) these resolve to the four-byte dummy the
-    // small table set carries; the per-code constexprs mean the dead branches never load from it.
-    const std::uintptr_t t32 = ltab ? ltab->at("t32") : tab->at("t32");
-    const std::uintptr_t t16 = ltab ? ltab->at("t16") : tab->at("t16");
-    const std::uintptr_t t64 = ltab ? ltab->at("t64") : tab->at("t64");
-    ptr("t32", t32);
-    ptr("t16", t16);
-    ptr("t64", t64);
+    // The ABI includes all table arguments. Specialized kernels never
+    // dereference the unused arguments, which receive null.
+    for (const char *name : {"sdiv", "hdiv", "t32", "t16", "t64"})
+        ptr(name, tables.at(name));
     // DeviceView::step is the row pitch in BYTES. The kernel indexes a TYPED pointer, so the
     // strides it receives are in ELEMENTS. normalize() checks that the byte step
     // is divisible by the element size.
@@ -1746,13 +1777,10 @@ Status cvtColor(const cv_triton_color::Request &req, const ExecContext &ex, std:
         // A lane covers four complete pixels; row pitches stay independent.
         grid[1] = static_cast<unsigned>((n.cols / 4 + key.cfg.block_w - 1) / key.cfg.block_w);
     }
-    st = launch(*mod, a, grid, stream);
-    if (!st.ok())
-        return st;
-
-    // Under capture the module and tables are pinned to the graph's lifetime instead of being
-    // left to the caches: see finishLaunch.
-    return finishLaunch(s, ctx, gen, stream, mod, tab, spec.name, key.text(), mod->dir, ltab);
+    st = launch(mod, a, grid, stream);
+    if (st.ok())
+        st = finishLaunch(s, ctx, gen, stream, mod, spec.name, key.text(), mod->dir);
+    return finishTableUse(st, tables);
 }
 
 // ----------------------------------------------------------------- warpAffine
@@ -1849,7 +1877,6 @@ Status warpAffine(const cv_triton_warp::Request &req, const ExecContext &ex)
                       {"BORDER", n.border_mode_code},
                       {"BORDER_X", n.border_x},
                       {"BORDER_Y", n.border_y},
-                      {"FUSED", n.fused ? 1 : 0},
                       {"TRANSPARENT", n.border_mode_code == 5 ? 1 : 0},
                       {"cn", n.channels}};
     if (n.mode != cv_triton_warp::Mode::Nearest)
@@ -1917,11 +1944,11 @@ Status warpAffine(const cv_triton_warp::Request &req, const ExecContext &ex)
 
     unsigned g[3];
     cv_triton_warp::grid(n, g);
-    st = launch(*mod, a, g, stream);
+    st = launch(mod, a, g, stream);
     if (!st.ok())
         return st;
 
-    return finishLaunch(s, ctx, gen, stream, mod, nullptr, wroute, key.text(), mod->dir);
+    return finishLaunch(s, ctx, gen, stream, mod, wroute, key.text(), mod->dir);
 }
 
 } // namespace runtime
@@ -1943,21 +1970,15 @@ RuntimeStats runtimeStats()
     }
     r.module_frees = g_module_frees.load();
     r.table_frees = g_table_frees.load();
+    r.live_table_bytes = g_live_table_bytes.load();
+    r.graph_table_bytes = g_graph_table_bytes.load();
+    r.capture_pin_holds = liveCaptures.load();
     return r;
 }
 
-void releaseCapturePins()
+void collectGraphResources()
 {
-    State &s = S();
-    std::vector<std::shared_ptr<void>> released;
-    {
-        std::lock_guard<std::mutex> lk(s.mu);
-        for (CapturePin &p : s.capture_pins)
-            released.insert(released.end(), p.keep.begin(), p.keep.end());
-        s.capture_pins.clear();
-        s.st.capture_pin_holds = 0;
-    }
-    // Destroyed here, outside the lock: unloading a module drains the context.
+    collectCaptures();
 }
 
 void resetRuntimeStats()
@@ -1970,18 +1991,14 @@ void resetRuntimeStats()
     g_table_frees = 0;
 }
 
-void setCacheLimits(int modules, int tables)
+void setModuleCacheLimit(int modules)
 {
     State &s = S();
     std::vector<std::shared_ptr<ModuleRes>> em;
-    std::vector<std::shared_ptr<TableRes>> et;
     std::lock_guard<std::mutex> lk(s.mu);
     s.modules.cap = static_cast<std::size_t>(std::max(1, modules));
-    s.tables.cap = static_cast<std::size_t>(std::max(1, tables));
     s.modules.shrink(em);
-    s.tables.shrink(et);
     countEvicted(em, s.st.module_evictions, s.st.deferred);
-    countEvicted(et, s.st.table_evictions, s.st.deferred);
 }
 
 void reapCompleted()

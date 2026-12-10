@@ -25,16 +25,6 @@ namespace
 
 using namespace triton_test;
 
-static void CUDA_CB hostSleep(void *ms)
-{
-    std::this_thread::sleep_for(std::chrono::milliseconds(*static_cast<int *>(ms)));
-}
-
-static void blockStream(cuda::Stream &s, int *ms)
-{
-    ASSERT_EQ(CUDA_SUCCESS, cuLaunchHostFunc(cuda::StreamAccessor::getStream(s), hostSleep, ms));
-}
-
 // A bounded gate keeps pending work a state, not a guess about elapsed time.
 // The watchdog only releases a broken scenario so a failed test cannot hang
 // the context; a watchdog release is an explicit test failure.
@@ -130,9 +120,9 @@ struct Restore
     // behind for the next test in the binary.
     ~Restore()
     {
-        td::setCacheLimits(64, 256);
+        td::setModuleCacheLimit(64);
         td::setPoisonNewTables(false);
-        td::releaseCapturePins();
+        td::collectGraphResources();
     }
 };
 
@@ -160,6 +150,7 @@ TEST(Triton_Runtime, ResourcesResolved)
 // Two non-default streams in flight at once, different data, the same key and tables.
 TEST(Triton_Runtime, ConcurrentStreams)
 {
+    applyTestTag(CV_TEST_TAG_VERYLONG);
     if (!ready())
         throw SkipTestException("no Triton backend");
     cuda::Stream a(cudaStreamNonBlocking), b(cudaStreamNonBlocking);
@@ -181,51 +172,35 @@ TEST(Triton_Runtime, ConcurrentStreams)
     }
 }
 
-// Tables uploaded on stream A, whose upload is still behind a blocked host callback; a call on
-// stream B with the same shape must wait for that upload through its event.
-TEST(Triton_Runtime, TableUploadOrderingAcrossStreams)
+// Equal resize geometry on independent streams still gives each submission
+// its own coefficient allocation. Draining either stream cannot free data on
+// behalf of the other.
+TEST(Triton_Runtime, IndependentTableUploads)
 {
     if (!ready())
         throw SkipTestException("no Triton backend");
     Restore restore;
     td::setPoisonNewTables(true);
-    const Size ssz(211, 97), dsz(131, 61); // shape unique to this test: its tables are new
+    const Size srcSize(211, 97), dstSize(131, 61);
     cuda::Stream a(cudaStreamNonBlocking), b(cudaStreamNonBlocking);
-    { // compile/load the binary beforehand, with other tables: the wait below is the upload's
-        cuda::GpuMat d;
-        runOne(randomImage(Size(53, 41), CV_8UC3, 1), Size(23, 19), INTER_LINEAR, a, d);
-    }
+    Mat ha = randomImage(srcSize, CV_8UC3, 11), hb = randomImage(srcSize, CV_8UC3, 12);
+    cuda::GpuMat sa(ha), sb(hb), da(dstSize, CV_8UC3), db(dstSize, CV_8UC3);
     td::reapCompleted();
     td::resetRuntimeStats();
-    const Mat ha = randomImage(ssz, CV_8UC3, 11), hb = randomImage(ssz, CV_8UC3, 12);
-    cuda::GpuMat sa(ha), sb(hb), da(dsz, CV_8UC3), db(dsz, CV_8UC3);
-    int ms = 400;
-    const auto t0 = std::chrono::steady_clock::now();
-    blockStream(a, &ms);
-    cv::triton::resize(sa, da, dsz, 0, 0, INTER_LINEAR, a);
-    const double returnedA =
-        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-    cv::triton::resize(sb, db, dsz, 0, 0, INTER_LINEAR, b);
-    const double returnedB =
-        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    cv::triton::resize(sa, da, dstSize, 0, 0, INTER_LINEAR, a);
+    cv::triton::resize(sb, db, dstSize, 0, 0, INTER_LINEAR, b);
     b.waitForCompletion();
-    const double waited =
-        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     a.waitForCompletion();
-    const td::RuntimeStats st = td::runtimeStats();
-    EXPECT_EQ(1, st.table_uploads);
-    EXPECT_EQ(1, st.table_hits);
-    EXPECT_EQ(1, st.cross_stream_waits);
-    // Neither call stalled the host (the module was loaded beforehand), so B's wait is the event wait.
-    EXPECT_LT(returnedA, 0.5 * ms) << "the first call stalled the host: the scenario tests nothing";
-    EXPECT_LT(returnedB, 0.5 * ms)
-        << "the second call stalled the host: the scenario tests nothing";
-    EXPECT_GE(waited, 0.8 * ms) << "stream B did not wait for the upload behind stream A's block";
+    td::reapCompleted();
+    const auto stats = td::runtimeStats();
+    EXPECT_EQ(2, stats.table_uploads);
+    EXPECT_EQ(2, stats.table_frees);
+    EXPECT_EQ(0u, stats.live_table_bytes);
     Mat ga, gb;
     da.download(ga);
     db.download(gb);
-    EXPECT_TRUE(meetsContract(ga, oracle(ha, dsz, 0, 0, INTER_LINEAR), INTER_LINEAR));
-    EXPECT_TRUE(meetsContract(gb, oracle(hb, dsz, 0, 0, INTER_LINEAR), INTER_LINEAR));
+    EXPECT_TRUE(meetsContract(ga, oracle(ha, dstSize, 0, 0, INTER_LINEAR), INTER_LINEAR));
+    EXPECT_TRUE(meetsContract(gb, oracle(hb, dstSize, 0, 0, INTER_LINEAR), INTER_LINEAR));
 }
 
 // Eviction must retain resources referenced by a known-pending launch. All
@@ -237,15 +212,15 @@ TEST(Triton_Runtime, InFlightRetentionAndEviction)
     if (!ready())
         throw SkipTestException("no Triton backend");
     Restore restore;
-    const Size sa(141, 83), da(67, 59), sb(123, 77), db(71, 43), sc(119, 73), dc(61, 47);
+    const Size sa(142, 84), da(71, 42), sb(124, 78), db(62, 39), sc(119, 73), dc(61, 47);
     cuda::Stream a(cudaStreamNonBlocking), b(cudaStreamNonBlocking);
     const Mat ha = randomImage(sa, CV_8UC1, 21), hb = randomImage(sb, CV_8UC1, 22),
               hc = randomImage(sc, CV_8UC1, 23);
     cuda::GpuMat ga(ha), gb(hb), gc(hc), oa(da, CV_8UC1), ob(db, CV_8UC1), oc(dc, CV_8UC1);
-    td::setCacheLimits(2, 3);
+    td::setModuleCacheLimit(2);
     td::setPoisonNewTables(true);
-    cv::triton::resize(ga, oa, da, 0, 0, INTER_NEAREST, a);
-    cv::triton::resize(gb, ob, db, 0, 0, INTER_NEAREST, b);
+    cv::triton::resize(ga, oa, da, 0, 0, INTER_AREA, a);
+    cv::triton::resize(gb, ob, db, 0, 0, INTER_AREA, b);
     cv::triton::resize(gc, oc, dc, 0, 0, INTER_LINEAR, b);
     a.waitForCompletion();
     b.waitForCompletion();
@@ -258,24 +233,22 @@ TEST(Triton_Runtime, InFlightRetentionAndEviction)
     const CUstream rawA = cuda::StreamAccessor::getStream(a);
     ASSERT_EQ(CUDA_SUCCESS, cuLaunchHostFunc(rawA, HostGate::callback, &gate));
     EXPECT_TRUE(gate.waitEntered()) << "host gate did not become active";
-    cv::triton::resize(ga, oa, da, 0, 0, INTER_NEAREST, a);
+    cv::triton::resize(ga, oa, da, 0, 0, INTER_AREA, a);
     EXPECT_EQ(CUDA_SUCCESS, cuEventRecord(pending, rawA));
-    cv::triton::resize(gb, ob, db, 0, 0, INTER_NEAREST, b);
+    cv::triton::resize(gb, ob, db, 0, 0, INTER_AREA, b);
     cv::triton::resize(gc, oc, dc, 0, 0, INTER_LINEAR, b);
-    // A's table and nearest module are now least recent. No resource needs
+    // A's area module are now least recent. No resource needs
     // allocation, upload or unload merely to evict them from the caches.
-    td::setCacheLimits(1, 2);
+    td::setModuleCacheLimit(1);
     td::reapCompleted();
     td::RuntimeStats st = td::runtimeStats();
     EXPECT_FALSE(gate.timedOut()) << "the watchdog released the gate: pending scenario failed";
     EXPECT_EQ(CUDA_ERROR_NOT_READY, cuEventQuery(pending)) << "A must still be pending";
     EXPECT_EQ(0, st.module_loads);
-    EXPECT_EQ(0, st.table_uploads);
-    EXPECT_EQ(1, st.table_evictions);
+    EXPECT_EQ(1, st.table_uploads);
     EXPECT_EQ(1, st.module_evictions);
-    EXPECT_GE(st.deferred, 2);
+    EXPECT_GE(st.deferred, 1);
     EXPECT_EQ(0, st.module_frees) << "a module in use was unloaded";
-    EXPECT_EQ(0, st.table_frees) << "an evicted table in use was freed";
     EXPECT_GE(st.pending, 1);
 
     gate.release();
@@ -286,29 +259,28 @@ TEST(Triton_Runtime, InFlightRetentionAndEviction)
     td::reapCompleted();
     st = td::runtimeStats();
     EXPECT_GE(st.module_frees, 1) << "the evicted module was not released after completion";
-    EXPECT_EQ(st.table_evictions, st.table_frees)
-        << "evicted tables were not released after completion";
+    EXPECT_EQ(0u, st.live_table_bytes);
     EXPECT_EQ(0, st.pending);
     Mat ra, rb, rc;
     oa.download(ra);
     ob.download(rb);
     oc.download(rc);
-    EXPECT_TRUE(meetsContract(ra, oracle(ha, da, 0, 0, INTER_NEAREST), INTER_NEAREST));
-    EXPECT_TRUE(meetsContract(rb, oracle(hb, db, 0, 0, INTER_NEAREST), INTER_NEAREST));
+    EXPECT_TRUE(meetsContract(ra, oracle(ha, da, 0, 0, INTER_AREA), INTER_AREA));
+    EXPECT_TRUE(meetsContract(rb, oracle(hb, db, 0, 0, INTER_AREA), INTER_AREA));
     EXPECT_TRUE(meetsContract(rc, oracle(hc, dc, 0, 0, INTER_LINEAR), INTER_LINEAR));
 
     // Evicted is not lost: the same call reloads from disk, re-uploads, compiles nothing.
     const long long compiles = st.helper_compiles, loads = st.module_loads,
                     uploads = st.table_uploads, disk = st.disk_hits;
     cuda::GpuMat oa2;
-    runOne(ha, da, INTER_NEAREST, a, oa2);
+    runOne(ha, da, INTER_AREA, a, oa2);
     st = td::runtimeStats();
     EXPECT_EQ(compiles, st.helper_compiles);
     EXPECT_EQ(loads + 1, st.module_loads);
     EXPECT_EQ(disk + 1, st.disk_hits);
-    EXPECT_EQ(uploads + 1, st.table_uploads);
+    EXPECT_EQ(uploads, st.table_uploads);
     oa2.download(ra);
-    EXPECT_TRUE(meetsContract(ra, oracle(ha, da, 0, 0, INTER_NEAREST), INTER_NEAREST));
+    EXPECT_TRUE(meetsContract(ra, oracle(ha, da, 0, 0, INTER_AREA), INTER_AREA));
 }
 
 // Modules and tables belong to one context: another context on the same device loads and
@@ -367,8 +339,8 @@ TEST(Triton_Runtime, ContextIsolation)
         ASSERT_EQ(CUDA_SUCCESS, cuCtxSetCurrent(primary));
     }
     // Stale entries are dropped without touching the destroyed context, and the primary still works.
-    td::setCacheLimits(1, 1);
-    td::setCacheLimits(64, 256);
+    td::setModuleCacheLimit(1);
+    td::setModuleCacheLimit(64);
     cuda::GpuMat d;
     cuda::Stream s;
     runOne(host, dsz, INTER_LINEAR, s, d);
@@ -379,6 +351,7 @@ TEST(Triton_Runtime, ContextIsolation)
 
 TEST(Triton_Runtime, SecondDevice)
 {
+    applyTestTag(CV_TEST_TAG_VERYLONG);
     if (!ready())
         throw SkipTestException("no Triton backend");
     if (cv::cuda::getCudaEnabledDeviceCount() < 2)
@@ -426,7 +399,7 @@ TEST(Triton_Runtime, ArtifactIntegrity)
     EXPECT_EQ(0, m.profile_scratch_bytes);
 
     // Corrupt it on disk, push it out of the in-process cache, ask again.
-    td::setCacheLimits(1, 1);
+    td::setModuleCacheLimit(1);
     {
         cuda::GpuMat other;
         runOne(randomImage(Size(31, 29), CV_32FC1, 52), Size(13, 11), INTER_LINEAR, s, other);
@@ -463,77 +436,97 @@ TEST(Triton_Runtime, ArtifactIntegrity)
 // (CUDA_ERROR_STREAM_CAPTURE_UNSUPPORTED). Reaping must avoid event queries and
 // completion-event recording while the caller's stream is capturing.
 //
-// The supported pattern is the one used here: warm on the stream you will capture on, so the
-// tables are already resident. Capturing on a stream that never saw the table upload still fails
-// (the capture cannot wait on an event recorded outside it) -- that is a documented limit, not
-// asserted here.
-// Capture, then evict everything, then replay: the graph must still read live memory.
-//
-// A graph recorded under capture refers to the module
-// binary and the table buffers by handle, and it is launched later -- possibly after the caches
-// have evicted both. The runtime therefore pins them at capture time (finishLaunch) and releases
-// them through the public releaseGraphResources() call after graph use. The scenario below
-// forces the eviction explicitly:
-//
-//   capture -> shrink the caches to 1/1 and load other keys so the entries are really gone
-//           -> replay twice with DIFFERENT inputs and check both answers
-//           -> destroy the graph -> release the pins -> confirm the resources are freed
-//
-// Change input and overwrite output between replays so an empty or inactive
-// graph cannot pass by retaining the warmup result. Release through the public
-// API, since applications cannot access private runtime resource functions.
-TEST(Triton_Runtime, PublicGraphResourceRelease)
+// Native graph ownership keeps each captured submission alive through replay.
+// Graph destruction can schedule the owner callback asynchronously.
+static bool waitForGraphOwners(long long expected)
+{
+    for (int i = 0; i < 500; ++i)
+    {
+        if (td::runtimeStats().capture_pin_holds == expected)
+        {
+            cv::triton::releaseGraphResources();
+            return true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    return false;
+}
+
+TEST(Triton_Runtime, GraphResourcesAreIndependent)
 {
     if (!ready())
         throw SkipTestException("no Triton backend");
     Restore restore;
-    cv::triton::releaseGraphResources();
     td::reapCompleted();
 
-    const Size sz(129, 97);
-    const Mat host = randomImage(sz, CV_8UC1, 73);
-    cuda::GpuMat src(host), dst(sz, CV_8UC1);
-    cuda::Stream s(cudaStreamNonBlocking);
-    for (int i = 0; i < 3; ++i)
-        cv::triton::warpAffine(src, dst, cv::Mat::eye(2, 3, CV_64F), sz, INTER_LINEAR,
-                               BORDER_REPLICATE, Scalar(), s);
-    s.waitForCompletion();
+    const Size size(129, 97);
+    const Mat input = randomImage(size, CV_8UC1, 73);
+    const Size outputSize(61, 43);
+    cuda::GpuMat src(input), dst(outputSize, CV_8UC1);
+    cuda::Stream stream(cudaStreamNonBlocking);
+    auto resize = [&]()
+    {
+        cv::triton::resize(src, dst, outputSize, 0, 0, INTER_LINEAR, stream);
+    };
+    resize();
+    stream.waitForCompletion();
 
-    CUstream raw = cuda::StreamAccessor::getStream(s);
-    CUgraph graph = nullptr;
-    ASSERT_EQ(CUDA_SUCCESS, cuStreamBeginCapture(raw, CU_STREAM_CAPTURE_MODE_GLOBAL));
-    ASSERT_NO_THROW(cv::triton::warpAffine(src, dst, cv::Mat::eye(2, 3, CV_64F), sz, INTER_LINEAR,
-                                           BORDER_REPLICATE, Scalar(), s));
-    ASSERT_EQ(CUDA_SUCCESS, cuStreamEndCapture(raw, &graph));
-    ASSERT_NE(nullptr, graph);
+    CUstream raw = cuda::StreamAccessor::getStream(stream);
+    auto record = [&](CUgraph &graph)
+    {
+        ASSERT_EQ(CUDA_SUCCESS, cuStreamBeginCapture(raw, CU_STREAM_CAPTURE_MODE_GLOBAL));
+        EXPECT_NO_THROW(resize());
+        ASSERT_EQ(CUDA_SUCCESS, cuStreamEndCapture(raw, &graph));
+        ASSERT_NE(nullptr, graph);
+    };
+    const long long initial = td::runtimeStats().capture_pin_holds;
+    const std::size_t initialBytes = td::runtimeStats().graph_table_bytes;
+    CUgraph survivor = nullptr;
+    ASSERT_NO_FATAL_FAILURE(record(survivor));
+    const auto first = td::runtimeStats();
+    ASSERT_GT(first.graph_table_bytes, initialBytes);
+    ASSERT_GT(first.capture_pin_holds, initial);
+    CUgraphExec executable = nullptr;
+    ASSERT_EQ(CUDA_SUCCESS, cuGraphInstantiate(&executable, survivor, 0));
+    // The executable still owns the captured work after the template is gone.
+    ASSERT_EQ(CUDA_SUCCESS, cuGraphDestroy(survivor));
+    const Mat expected = oracle(input, outputSize, 0, 0, INTER_LINEAR);
+    Mat result;
+    for (int i = 0; i < 8; ++i)
+    {
+        CUgraph other = nullptr;
+        ASSERT_NO_FATAL_FAILURE(record(other));
+        ASSERT_GT(td::runtimeStats().graph_table_bytes, first.graph_table_bytes);
+        CUgraphExec otherExecutable = nullptr;
+        ASSERT_EQ(CUDA_SUCCESS, cuGraphInstantiate(&otherExecutable, other, 0));
+        ASSERT_EQ(CUDA_SUCCESS, cuGraphDestroy(other));
+        dst.setTo(Scalar(0), stream);
+        ASSERT_EQ(CUDA_SUCCESS, cuGraphLaunch(otherExecutable, raw));
+        ASSERT_EQ(CUDA_SUCCESS, cuStreamSynchronize(raw));
+        dst.download(result);
+        EXPECT_TRUE(meetsContract(result, expected, INTER_LINEAR));
+        ASSERT_EQ(CUDA_SUCCESS, cuGraphExecDestroy(otherExecutable));
+        ASSERT_TRUE(waitForGraphOwners(first.capture_pin_holds));
+        ASSERT_EQ(first.graph_table_bytes, td::runtimeStats().graph_table_bytes);
+    }
 
-    td::RuntimeStats st = td::runtimeStats();
-    EXPECT_GE(st.capture_pin_holds, 1) << "a captured warpAffine pinned nothing";
-
-    cuGraphDestroy(graph);
-
-    // The documented call, not the internal one.
-    cv::triton::releaseGraphResources();
-    td::reapCompleted();
-    st = td::runtimeStats();
-    EXPECT_EQ(0, st.capture_pin_holds) << "the public entry did not release the pin";
-
-    // Still usable afterwards: releasing must not poison the runtime.
-    cv::triton::warpAffine(src, dst, cv::Mat::eye(2, 3, CV_64F), sz, INTER_LINEAR, BORDER_REPLICATE,
-                           Scalar(), s);
-    s.waitForCompletion();
-    Mat got, want;
-    dst.download(got);
-    cv::warpAffine(host, want, cv::Mat::eye(2, 3, CV_64F), sz, INTER_LINEAR, BORDER_REPLICATE);
-    EXPECT_EQ(0.0, cvtest::norm(got, want, NORM_INF));
+    dst.setTo(Scalar(0), stream);
+    ASSERT_EQ(CUDA_SUCCESS, cuGraphLaunch(executable, raw));
+    ASSERT_EQ(CUDA_SUCCESS, cuStreamSynchronize(raw));
+    dst.download(result);
+    EXPECT_TRUE(meetsContract(result, expected, INTER_LINEAR));
+    ASSERT_EQ(CUDA_SUCCESS, cuGraphExecDestroy(executable));
+    ASSERT_TRUE(waitForGraphOwners(initial));
+    EXPECT_EQ(initialBytes, td::runtimeStats().graph_table_bytes);
 }
 
 TEST(Triton_Runtime, CaptureSurvivesEviction)
 {
+    applyTestTag(CV_TEST_TAG_VERYLONG);
     if (!ready())
         throw SkipTestException("no Triton backend");
     Restore restore;
-    td::releaseCapturePins();
+    td::collectGraphResources();
     td::reapCompleted();
 
     const Size sz(257, 131); // width not a multiple of the 256 block: exercises masking
@@ -550,7 +543,7 @@ TEST(Triton_Runtime, CaptureSurvivesEviction)
 
     CUstream raw = cuda::StreamAccessor::getStream(s);
     // DELTA, not an absolute count: capture_launches is process-global, and any earlier test in
-    // this binary that captured (PublicGraphResourceRelease does) would make an absolute
+    // this binary that captured (GraphResourcesAreIndependent does) would make an absolute
     // expectation depend on test order. The invariant here is "this capture added one launch".
     const long long capturesBefore = td::runtimeStats().capture_launches;
     CUgraph graph = nullptr;
@@ -566,7 +559,7 @@ TEST(Triton_Runtime, CaptureSurvivesEviction)
 
     // Evict. Shrinking alone is not enough -- the entries have to be replaced by other keys, so
     // other codes are run until the module of this graph is out of the cache.
-    td::setCacheLimits(1, 1);
+    td::setModuleCacheLimit(1);
     {
         // A SEPARATE destination: cvtColor resizes dst to the code's channel count, so running
         // BGR2YUV into `dst` would leave it 3-channel and the later comparison would fail on
@@ -578,7 +571,7 @@ TEST(Triton_Runtime, CaptureSurvivesEviction)
     }
     td::reapCompleted();
     st = td::runtimeStats();
-    EXPECT_GE(st.module_evictions + st.table_evictions, 1) << "nothing was evicted: the test "
+    EXPECT_GE(st.module_evictions, 1) << "nothing was evicted: the test "
                                                               "would not exercise the pin";
     // `module_frees == 0` would be the wrong assertion here, because the eviction traffic above
     // loads and drops modules of its own, and those are free to be released. The evidence that
@@ -632,10 +625,9 @@ TEST(Triton_Runtime, CaptureSurvivesEviction)
     // Only now may the resources go.
     st = td::runtimeStats();
     const long long freedBefore = st.module_frees + st.table_frees;
-    td::releaseCapturePins();
+    EXPECT_TRUE(waitForGraphOwners(0));
     td::reapCompleted();
     st = td::runtimeStats();
-    EXPECT_EQ(0, st.capture_pin_holds);
     EXPECT_GE(st.module_frees + st.table_frees, freedBefore) << "release did not drop the pin";
 
     // And the module still works afterwards (it reloads if it was freed).

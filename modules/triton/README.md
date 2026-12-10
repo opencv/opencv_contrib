@@ -7,13 +7,14 @@ is not required. Calls use `cv::triton::*` explicitly.
 
 ## Quickstart
 
-With a supported GPU, toolkit and installed module, the first call is:
+With the CUDA backend, a supported GPU, toolkit and installed Python bindings:
 
 ```python
 import cv2 as cv
 import numpy as np
 
-assert cv.triton.haveBackend()
+assert hasattr(cv, "triton"), "Select an OpenCV installation with Triton bindings"
+assert cv.triton.backendName() == "cuda-jit", "This example requires the CUDA backend"
 image = np.full((96, 128, 3), 127, dtype=np.uint8)
 src = cv.cuda_GpuMat(image)
 stream = cv.cuda_Stream()
@@ -23,8 +24,16 @@ result = dst.download()
 print(result.shape)  # (48, 64, 3)
 ```
 
-Keep `src` and `dst` alive until the stream completes. This CUDA example needs
-OpenCV built with this module; ordinary `cv.resize` calls keep their existing behavior.
+Keep `src` and `dst` alive until the stream completes. HIP applications start with
+C++ `DeviceImage` and the [device-buffer example](samples/hip/device.cpp).
+
+| Check | Meaning |
+|---|---|
+| `hasattr(cv, "triton")` | This Python installation includes the module bindings. |
+| `cv.triton.haveBackend()` | CUDA's current device or HIP's logical device 0 is usable. |
+| C++ `cv::triton::haveDevice(device)` | The specified backend device is usable. |
+| First operation requiring compilation | Checks the configured compiler and reports toolchain errors. |
+| Python numerical operations | Use the CUDA GpuMat bindings. |
 
 To build and install, follow [CUDA setup](tutorials/cuda_setup.markdown)
 or [HIP setup](tutorials/hip_setup.markdown). Enable
@@ -47,7 +56,7 @@ cache and compilation errors.
 |---|---|---|---|
 | [resize](doc/resize.markdown) | 8U, 32F | 1, 3, 4 | NEAREST, LINEAR, CUBIC, AREA, same-size copy; fixed generic CPU algorithm |
 | [cvtColor](doc/cvtcolor.markdown) | 8U; selected 16U, 32F | determined by code | Channel/gray, YUV/YCrCb, HSV, packed/Bayer and other conversions; linked CPU reference |
-| [warpAffine](doc/warpaffine.markdown) | 8U, 16U, 32F | 1, 3, 4 | NEAREST, LINEAR, CUBIC; AREA aliases LINEAR; selected CPU arithmetic |
+| [warpAffine](doc/warpaffine.markdown) | 8U, 16U, 32F | 1, 3, 4 | NEAREST, LINEAR, CUBIC; AREA aliases LINEAR; deterministic sampling rules |
 
 The [conversion catalogue](doc/cvtcolor.markdown#conversion-codes) lists the
 84 distinct numeric codes at 8U and the 20 supported codes at each of 16U and
@@ -57,14 +66,15 @@ Pitched images, source and destination ROIs, and output reuse are supported.
 Source and destination pixel storage must not overlap. GpuMat entries allocate
 or reuse output; `DeviceImage` entries require caller-allocated output.
 The operator guides define border modes, shape rules and numerical tolerances.
-The module targets selected CPU behavior to make compatibility expectations
-explicit; this does not imply equality with every CPU build or `cv::cuda`.
+GPU arithmetic follows the deterministic rules in each operator guide. Accuracy
+tests use the documented CPU references and operation-specific tolerances.
 
 CUDA `GpuMat` calls accept an optional stream; omitting it uses the default
 CUDA stream. Pass a stream to order Triton work with other asynchronous work.
 HIP `DeviceImage` calls require a native stream argument; pass `0` for the
 default stream. All calls are asynchronous, so keep image storage alive until
-the selected stream completes.
+the selected stream completes. Captured images must remain valid throughout
+every later graph replay that uses them.
 
 | Backend | Public interface | Toolchain / target examples | Validation scope |
 |---|---|---|---|

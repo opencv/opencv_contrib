@@ -17,15 +17,18 @@ the selected DTK/ROCm environment. It does not prescribe one generic pip package
 for every platform; record the installed distribution/source revision, installation
 source and import path in that machine's verification record.
 
-The current compile-key architecture field is an integer gfx suffix, such as
-936 or 1100. Targets containing letters, such as `gfx90a`, are rejected even if
-the installed compiler supports them. This module limitation is separate from
-the compiler's target support.
+HIP compile keys retain the full target ID, including letters and feature suffixes,
+for example `gfx90a` and `gfx90a:sramecc+:xnack-`. The runtime queries the device's
+target ID and wave size. The selected compiler and driver must support that target.
 
 | Configuration example | GPU target | Toolkit root | Context/stream admission |
 |---|---|---|---|
 | Hygon BW1000 | `gfx936`, wave64 | DTK 26.04, e.g. `/opt/dtk` | Native context ID and stream-context queries when exported by DTK |
 | AMD Radeon PRO W7900D | `gfx1100`, wave32 | ROCm 7.2.4, e.g. `/opt/rocm` | Retained primary contexts; stream-device check when context-query extensions are absent |
+
+Other compiler-supported targets, including alphabetic variants such as `gfx90a`,
+are accepted when the installed runtime reports the full device target and Triton
+supports compiling it.
 
 @anchor tutorial_triton_bw1000_first_use
 @anchor tutorial_triton_w7900d_first_use
@@ -41,27 +44,27 @@ allocation ownership is not established through `HIP_POINTER_ATTRIBUTE_CONTEXT`.
 On ROCm without native context/stream-context queries, the retained-primary and
 stream-device fallback does not prove arbitrary private-context stream provenance.
 
-Configure and build
--------------------
+Quick build
+-----------
 
 Use matching OpenCV and contrib sources, with separate build/install directories.
-Choose the existing compiler interpreter and import path for the selected HIP
-Triton package. OpenCV bindings also need NumPy and matching Python headers/library.
+For JIT compilation, choose the existing compiler interpreter and import path for
+the selected HIP Triton package. A runtime-only installation can omit the compiler
+interpreter when it has matching cached artifacts.
 
 ```sh
 export ROCM_PATH=<hip-toolkit-root>
-<compiler-python> -c "import sys; sys.modules['torch'] = None; import triton; print(triton.__version__)"
+export TRITON_PYTHONPATH=<hip-triton-import-path>
+PYTHONPATH="$TRITON_PYTHONPATH" <compiler-python> -c "import sys; sys.modules['torch'] = None; import triton; print(triton.__version__)"
 cmake -S <opencv> -B <build> -G Ninja \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=<install> \
   -DOPENCV_EXTRA_MODULES_PATH=<opencv_contrib>/modules \
-  -DBUILD_LIST=core,imgproc,triton,python3,python_bindings_generator,ts \
+  -DBUILD_LIST=core,imgproc,triton \
   -DBUILD_opencv_triton=ON -DTRITON_BACKEND=hip -DWITH_CUDA=OFF \
   -DTRITON_ROCM_PATH="$ROCM_PATH" \
   -DTRITON_PYTHON_EXECUTABLE=<compiler-python> \
-  -DTRITON_PYTHONPATH=<hip-triton-import-path> \
-  -DPYTHON3_EXECUTABLE=<bindings-python> \
-  -DBUILD_TESTS=ON -DBUILD_PERF_TESTS=ON -DBUILD_EXAMPLES=ON \
-  -DINSTALL_C_EXAMPLES=ON
+  -DTRITON_PYTHONPATH="$TRITON_PYTHONPATH" \
+  -DBUILD_TESTS=OFF -DBUILD_PERF_TESTS=OFF -DBUILD_EXAMPLES=OFF
 cmake --build <build> --parallel
 cmake --install <build>
 ```
@@ -72,26 +75,39 @@ For comparisons against the generic resize CPU configuration, use
 the numerical rules remain in @ref tutorial_triton_resize. Compiler selection,
 cache behavior and resource relocation are described in @ref triton_runtime_toolchain.
 
+Developer build
+---------------
+
+Reconfigure the quick build to add samples, accuracy and performance tests:
+
+```sh
+cmake -S <opencv> -B <build> \
+  -DBUILD_LIST=core,imgproc,triton,ts \
+  -DBUILD_TESTS=ON -DBUILD_PERF_TESTS=ON -DBUILD_EXAMPLES=ON \
+  -DINSTALL_C_EXAMPLES=ON
+cmake --build <build> --parallel
+cmake --install <build>
+```
+
+For optional Python backend queries, add `python3,python_bindings_generator` to
+`BUILD_LIST` and select `PYTHON3_EXECUTABLE` with matching development files and
+NumPy. Python numerical operations use the CUDA backend. The validation guide
+provides the [accuracy and performance commands][validation].
+
 Select a device and run
 -----------------------
 
-Follow the server's allocation and idle checks, and confirm the actual PCI/device
-identity before GPU work. Available ordinals and execution limits belong to that
-machine's run configuration. Choose a supported visibility selector before loading
-HIP and unset inherited selectors unless their combined ordering is verified.
-An exposed physical device is normally addressed as logical device 0 by these
-samples. Visibility filters do not establish device-level isolation; initialization
-can still access other device nodes.
+Select the intended HIP device and use a compatible driver and DTK or ROCm
+toolchain. The samples use logical device 0. On a multi-GPU system, set
+`HIP_VISIBLE_DEVICES` before starting the sample to expose the intended device
+as device 0.
 
-Use the installed library paths for the selected prefix, then run serially:
+Run the samples from the developer build:
 
 ```sh
 <build>/bin/example_triton_device resize
 <build>/bin/example_triton_device cvtcolor
 <build>/bin/example_triton_device warp
-<build>/bin/opencv_test_triton --gtest_output=xml:accuracy.xml
-<build>/bin/opencv_test_triton_hip --gtest_output=xml:hip.xml
-<build>/bin/opencv_perf_triton --gtest_list_tests
 ```
 
 `samples/hip/device.cpp` demonstrates allocation, upload, submission, synchronization
@@ -101,7 +117,7 @@ internal check counts separately from registered tests. Use native filters for t
 required scope and retain failures and skips. HIP targets exclude native CUDA timing
 comparisons.
 
-Check Python backend queries and the catchable `StsNotImplemented` from resize,
+When Python bindings are enabled, check Python backend queries and the catchable `StsNotImplemented` from resize,
 cvtColor and warpAffine GpuMat adapters, including omitted and `None` streams.
 Select the installed `cv2` extension and inspect the loaded OpenCV libraries.
 
@@ -121,3 +137,14 @@ The optional @ref triton_hip_graph_metric "HIP graph benchmark" measures warmed 
 separately from ordinary calls. Any performance comparison needs an identified
 baseline on the same device and a declared timing boundary. A framework baseline
 with different numerical semantics is not the OpenCV correctness reference.
+
+<!--
+@cond
+-->
+[validation]: ../doc/validation.markdown
+<!--
+@endcond
+[validation]: @ref tutorial_triton_validation
+@cond
+-->
+<!-- @endcond -->

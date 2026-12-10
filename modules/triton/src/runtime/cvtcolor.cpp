@@ -21,17 +21,10 @@
 #include "cvtcolor.hpp"
 #include <algorithm>
 #include <cfloat>
-#include <cfenv>
-#if defined(__SSE__)
-#include <xmmintrin.h>
-#endif
-#include <map>
-#include <tuple>
 #include "opencv2/imgproc.hpp"
 #include <climits>
 #include <cmath>
 #include <cstring>
-#include <mutex>
 #include <sstream>
 // The tables below are cvRound() of a softfloat/softdouble evaluation, and the CPU builds them
 // the same way. Using the same primitives is the only way the two agree: a std::pow/lrint build
@@ -709,151 +702,6 @@ const std::vector<CodeSpec> &all()
     return table();
 }
 
-namespace
-{
-// Volatile stores enforce one binary32 rounding per operation even in FMA builds.
-float separate_mul(float a, float b)
-{
-    volatile float v = a * b;
-    return v;
-}
-float separate_add(float a, float b)
-{
-    volatile float v = a + b;
-    return v;
-}
-float separate_sub(float a, float b)
-{
-    volatile float v = a - b;
-    return v;
-}
-
-cv::Mat separate4_model(const cv::Mat &src, const CodeSpec &c)
-{
-    cv::Mat dst(src.rows, src.cols, CV_MAKETYPE(CV_32F, c.dcn));
-    for (int y = 0; y < src.rows; ++y)
-        for (int x = 0; x < src.cols; ++x)
-        {
-            const float *s = src.ptr<float>(y) + x * c.scn;
-            float *d = dst.ptr<float>(y) + x * c.dcn;
-            if (c.op == Op::Gray || !c.inverse)
-            {
-                const float a = separate_mul(s[0], c.blue == 0 ? .114f : .299f);
-                const float b = separate_mul(s[1], .587f);
-                const float e = separate_mul(s[2], c.blue == 0 ? .299f : .114f);
-                const float v = c.op != Op::Gray && x < (src.cols / 4) * 4
-                                    ? separate_add(a, separate_add(b, e))
-                                    : separate_add(separate_add(a, b), e);
-                d[0] = v;
-                if (c.op != Op::Gray)
-                {
-                    const bool uv = c.op == Op::Yuv;
-                    const float cr = separate_add(
-                        separate_mul(separate_sub(s[c.blue ^ 2], v), uv ? .877f : .713f), .5f);
-                    const float cb = separate_add(
-                        separate_mul(separate_sub(s[c.blue], v), uv ? .492f : .564f), .5f);
-                    d[uv ? 2 : 1] = cr;
-                    d[uv ? 1 : 2] = cb;
-                }
-            }
-            else
-            {
-                const bool uv = c.op == Op::Yuv;
-                const float cr = separate_sub(s[uv ? 2 : 1], .5f);
-                const float cb = separate_sub(s[uv ? 1 : 2], .5f);
-                d[c.blue] = separate_add(s[0], separate_mul(cb, uv ? 2.032f : 1.773f));
-                d[1] = separate_add(separate_add(s[0], separate_mul(cb, uv ? -.395f : -.344f)),
-                                    separate_mul(cr, uv ? -.581f : -.714f));
-                d[c.blue ^ 2] = separate_add(s[0], separate_mul(cr, uv ? 1.140f : 1.403f));
-                if (c.dcn == 4)
-                    d[3] = 1.f;
-            }
-        }
-    return dst;
-}
-
-using FloatControls = std::tuple<bool, bool, bool, int, unsigned>;
-FloatControls float_controls()
-{
-    unsigned fp = 0;
-#if defined(__SSE__)
-    fp = _mm_getcsr() & 0xe040u;
-#endif
-    return std::make_tuple(cv::useOptimized(), cv::ipp::useIPP(), cv::ipp::useIPP_NotExact(),
-                           std::fegetround(), fp);
-}
-
-bool identify_separate4()
-{
-    // A fixture match identifies only the tested finite normal domain. It is not a
-    // universal guarantee for other HALs, nonfinite inputs, overflow or subnormals.
-    int codes = 0;
-    for (const CodeSpec &c : all())
-    {
-        if (c.op != Op::Gray && c.op != Op::Yuv && c.op != Op::YCrCb)
-            continue;
-        ++codes;
-        for (int w : {1, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 33, 65})
-            for (bool roi : {false, true})
-            {
-                cv::Mat parent(5, w + 7, CV_MAKETYPE(CV_32F, c.scn));
-                cv::RNG rng(0x932500 + c.code * 31 + w);
-                rng.fill(parent, cv::RNG::UNIFORM, -2., 2.);
-                cv::Mat src = parent(cv::Rect(2, 1, w, 3));
-                if (!roi)
-                    src = src.clone();
-                for (int y = 0; y < src.rows; ++y)
-                    for (int x = 0; x < w; ++x)
-                        for (int k = 0; k < c.scn; ++k)
-                            src.ptr<float>(y)[x * c.scn + k] *= (x + y) % 3 ? 32767.5f : 1.f;
-                const cv::Mat expected = separate4_model(src, c);
-                cv::Mat actual;
-                cv::cvtColor(src, actual, c.code);
-                if (actual.size() != expected.size() || actual.type() != expected.type())
-                    return false;
-                for (int y = 0; y < actual.rows; ++y)
-                    for (int x = 0; x < actual.cols * actual.channels(); ++x)
-                    {
-                        const float a = actual.ptr<float>(y)[x], b = expected.ptr<float>(y)[x];
-                        if (!std::isfinite(a) || !std::isfinite(b) || a != b)
-                            return false;
-                    }
-            }
-    }
-    return codes == 12;
-}
-} // namespace
-
-bool float_cpu_separate4()
-{
-    // IPP controls can be thread-local: cache by their values, not by a process
-    // default. Never mutate caller controls. Do not publish an unstable probe.
-    static std::mutex mutex;
-    static std::map<FloatControls, bool> cache;
-    const FloatControls before = float_controls();
-    if (std::get<3>(before) != FE_TONEAREST || std::get<4>(before) != 0)
-        return false;
-    std::lock_guard<std::mutex> lock(mutex);
-    if (float_controls() != before)
-        return false;
-    const auto found = cache.find(before);
-    if (found != cache.end())
-        return found->second && float_controls() == before;
-    bool matches = false;
-    try
-    {
-        matches = identify_separate4();
-    }
-    catch (const cv::Exception &)
-    {
-        return false;
-    }
-    if (float_controls() != before)
-        return false;
-    cache.emplace(before, matches);
-    return matches;
-}
-
 Status resolve_output(const cv_triton_runtime::DeviceView &s, int code, Output &out)
 {
     const CodeSpec *spec = find(code);
@@ -1439,7 +1287,7 @@ std::string constexprs_text(const Normalized &n)
       << ",I0=" << s.perm[0] << ",I1=" << s.perm[1] << ",I2=" << s.perm[2] << ",I3=" << s.perm[3]
       << ",HR=" << s.hrange << ",INV=" << (s.inverse ? 1 : 0) << ",OP=" << static_cast<int>(s.op)
       << ",SCN=" << s.scn << ",SWG=" << s.swg << ",U16=" << (n.u16 ? 1 : 0)
-      << ",F32=" << (n.f32 ? 1 : 0) << ",F32_CPU_SEPARATE4=" << (n.f32_cpu_separate4 ? 1 : 0)
+      << ",F32=" << (n.f32 ? 1 : 0)
       << ",ORD=" << s.ord;
     // The nine coefficients are constexprs for the same reason the channel counts are: they
     // come from the CODE, so C++ computes them exactly and they belong in the key. The kernel

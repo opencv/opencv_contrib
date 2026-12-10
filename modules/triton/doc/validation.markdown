@@ -113,6 +113,37 @@ mkdir -p "$RESULTS"
 "$BUILD_ENABLED/bin/opencv_perf_triton" --gtest_list_tests > "$RESULTS/perf-list.txt"
 ```
 
+Routine Release CI runs the representative dispatch, numerical boundary and
+ownership tests. The representative cases sample each operation's supported
+depths and check pitched color ROIs. Separate default cases cover overlapping
+views, rejected requests and cross-stream ordering. CUDA runs its native
+Graph lifetime and artifact integrity checks. On HIP the registered
+`opencv_test_triton_hip` case runs the native asynchronous and capture checks.
+The CPU-only source controls above cover compile protocol errors and cache
+maintenance for both backends. Use `--test_tag_enable=verylong`
+with the common binary for the extended matrices, and pass
+`--gtest_filter='*'` to the standalone HIP binary to select its extended
+groups. The common warpAffine matrix covers ordinary borders, depths, channels and
+pitched ROIs on both backends. The CUDA geometry matrix checks additional
+transforms and reports CPU compatibility across dispatch builds. The standalone
+HIP warpAffine group exercises native pitched destinations, cubic border entry,
+constant border saturation, transparent blending and AREA aliasing. Its
+numerical checks use the fixed scalar reference. The extended warpAffine layout
+matrix emits `linked_cpu_depth_*_mode_*`
+statistics in the test log and XML for the linked OpenCV build alongside the
+fixed-arithmetic checks. Report disabled tests separately from executed tests.
+Run the two-stream allocation stress separately:
+
+```sh
+"$BUILD_ENABLED/bin/opencv_test_triton" --gtest_also_run_disabled_tests \
+    --gtest_filter=DISABLED_Triton_Stress.TwoStreamTemporaryTables
+```
+
+For the default accuracy timing, run `ctest -R '^opencv_test_triton(_hip)?$'`
+against an empty `OPENCV_TRITON_CACHE_DIR` and then run it again in fresh
+processes using the same cache directory. Report the tests selected and
+distinct valid artifacts produced in each run.
+
 Run perf with the task's selected scope and OpenCV options from a fresh result
 working directory. A successful perf run alone does not demonstrate correctness
 or attainment of an application's performance requirements.
@@ -122,6 +153,7 @@ no HIP Python device-buffer wrapper is advertised. Separate positive, refusal,
 platform skip, missing data and zero-test results.
 
 <a id="performance-tests"></a>
+@anchor triton_performance_tests
 Performance tests
 -----------------
 
@@ -152,13 +184,19 @@ To return to Triton-only builds, configure
 `-DTRITON_PERF_WITH_NATIVE_BASELINE=OFF` and rebuild.
 
 The comparable rows share geometry/type/mode definitions, preallocated output,
-20 warmup calls and explicit non-default streams. Each timed iteration includes
-the public call and stream completion. Native cvtColor rows cover their named
+20 warmup calls and explicit non-default streams. Compilation and output
+allocation occur before timing. Each timed iteration includes
+the public call, per-submission temporary allocations, table preparation and upload,
+and stream completion. Native cvtColor rows cover their named
 four-code subset; extended Triton rows and AREA/TRANSPARENT affine cases have
 no corresponding native rows here. Sampling and rounding may differ between
 implementations. These are public-call timings, not isolated kernel or graph
 measurements, and they do not establish numerical equivalence. Record workload,
-source/toolchain/device identity and raw timings alongside comparisons.
+source/toolchain/device identity and raw timings alongside comparisons. Bind reported
+results to the tested commit and record filters, failures and skips. Use paired
+same-device measurements for speedup ratios. A cold-call measurement should state
+whether both artifact and nested compiler caches were empty. The runtime cache
+layout is documented in the [compiler/cache guide][runtime-toolchain].
 
 <a id="installed-application-checks"></a>
 Installed application checks

@@ -303,7 +303,7 @@ struct Operation
                             tol = triton_validation::numeric::warpF32Tolerance(b);
                         else if (arithmetic)
                             tol = triton_validation::numeric::cvtF32Tolerance(
-                                b, scale, cv_triton_color::float_cpu_separate4());
+                                b, scale);
                     }
                     require(std::isfinite(a) && std::isfinite(b) && std::abs(a - b) <= tol,
                             "independent numerical reference mismatch");
@@ -554,9 +554,8 @@ int main(int argc, char **argv)
             const double captured = ms(start);
             auto after = D::runtimeStats();
             require(after.helper_compiles == before.helper_compiles &&
-                        after.module_loads == before.module_loads &&
-                        after.table_uploads == before.table_uploads,
-                    "JIT/load/upload occurred inside capture");
+                        after.module_loads == before.module_loads,
+                    "JIT/load occurred inside capture");
             require(after.capture_launches - before.capture_launches == calls &&
                         after.capture_pin_holds > 0,
                     "runtime capture work/pins missing");
@@ -588,7 +587,7 @@ int main(int argc, char **argv)
                 if (trial == 1)
                 {
                     src.upload(changed, r.stream);
-                    D::setCacheLimits(0, 0);
+                    D::setModuleCacheLimit(0);
                 }
                 dst.poison(r.stream, trial == 2 ? 0x5A : Pitched::guard);
                 admission();
@@ -631,7 +630,7 @@ int main(int argc, char **argv)
             D::reapCompleted();
             require(D::runtimeStats().capture_pin_holds == 0 && D::runtimeStats().pending == 0,
                     "pins/pending survive graph destruction");
-            D::setCacheLimits(64, 256);
+            D::setModuleCacheLimit(64);
         }
         // Ordinary production-call cost remains separate, with JIT re-warmed after eviction.
         op.call(src, dst, r.stream);

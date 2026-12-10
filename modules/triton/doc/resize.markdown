@@ -70,6 +70,8 @@ stream completes. HIP applications use the `DeviceImage` overloads of
 `cv::triton::resize` from `opencv2/triton/device.hpp` with preallocated output
 and a native stream handle. See `samples/hip/device.cpp`
 (`example_triton_device resize`) for allocation and data transfers.
+For captured calls, keep input and output images valid throughout every later
+graph replay that uses them.
 The overload with `fx`/`fy` supports scale-derived sizing; the six-argument
 form requires explicit `dsize`.
 

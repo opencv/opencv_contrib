@@ -1,5 +1,5 @@
 # Generated HIP cvtcolor kernels; regenerate with tools/make_kernels_cpu_hip.py.
-# source_sha256: 11459efd435000b9abf40f93c7d300f7fdfc653fe0058a51559af17d95652c02
+# source_sha256: a190c18fc2a4c03d2da4cef5fa82af4948fa804e0d45a06cbc25d443a391353e
 # This file is part of OpenCV project.
 # It is subject to the license terms in the LICENSE file found in the top-level directory
 # of this distribution and at http://opencv.org/license.html.
@@ -27,28 +27,6 @@
 import triton
 import triton.language as tl
 from triton.language.extra import libdevice
-
-
-# HIP/AMDGCN replacements for missing libdevice primitives: add_rn, mul_rn, sub_rn.
-# Explicit vector arithmetic preserves separate add/multiply/subtract operations.
-
-@triton.jit
-def _triton_add_rn(a, b):
-    return tl.inline_asm_elementwise("v_add_f32 $0, $1, $2", "=v,v,v", [a, b],
-                                     dtype=tl.float32, is_pure=True, pack=1)
-
-
-@triton.jit
-def _triton_mul_rn(a, b):
-    return tl.inline_asm_elementwise("v_mul_f32 $0, $1, $2", "=v,v,v", [a, b],
-                                     dtype=tl.float32, is_pure=True, pack=1)
-
-
-@triton.jit
-def _triton_sub_rn(a, b):
-    return tl.inline_asm_elementwise("v_sub_f32 $0, $1, $2", "=v,v,v", [a, b],
-                                     dtype=tl.float32, is_pure=True, pack=1)
-
 
 # Operation ids. tl.constexpr, not plain ints: Triton rejects a global that is not a
 # constexpr inside a kernel, and each id becoming its own binary is what lets the branches
@@ -192,7 +170,7 @@ DEFAULT_CONFIG = {"BLOCK": 256, "num_warps": 4}
 # HR: integer hue range (180/256); GB: packed green bits (5/6).
 # SWG: Bayer start-with-green phase; ORD: packed/semi-planar chroma byte order.
 # E0..E8: row-major 3x3 coefficients, already channel-swapped by the host.
-# U16/F32 select depth; F32_CPU_SEPARATE4 selects the identified CPU arithmetic profile.
+# U16/F32 select depth. Float arithmetic uses a fixed FMA evaluation order.
 # Runtime cols/rows count output pixels; uv_rs is the chroma-plane element offset,
 # not a row stride. sdiv/hdiv and t32/t16/t64 are typed lookup-table pointers.
 @triton.jit
@@ -203,7 +181,6 @@ def _cvtcolor_cpu_kernel(src, dst, cols, src_rs, dst_rs, sdiv, hdiv, uv_rs, rows
                          I0: tl.constexpr, I1: tl.constexpr, I2: tl.constexpr,
                          I3: tl.constexpr, INV: tl.constexpr, HR: tl.constexpr,
                          GB: tl.constexpr, U16: tl.constexpr, F32: tl.constexpr,
-                         F32_CPU_SEPARATE4: tl.constexpr,
                          SWG: tl.constexpr,
                          ORD: tl.constexpr,
                          E0: tl.constexpr, E1: tl.constexpr, E2: tl.constexpr,
@@ -257,7 +234,7 @@ def _cvtcolor_cpu_kernel(src, dst, cols, src_rs, dst_rs, sdiv, hdiv, uv_rs, rows
             # fma(r, cr, fma(b, cb, g*cg)) -- different groupings, 1 ULP apart -- and its non-FMA
             # build is the unfused (b*cb + g*cg) + r*cr. There is consequently no bit-exact
             # target across all CPU configurations. The unidentified-profile fallback uses
-            # the body expression; identified separate4 uses source-order operations below.
+            # a fixed evaluation order for all columns.
             # Tests bound the absolute error by
             # 8 * 2^-24 * max(1, |reference|, max|input|).
             b = tl.load(src + sp + BLUE, mask=m, other=0).to(tl.float32)
@@ -267,17 +244,7 @@ def _cvtcolor_cpu_kernel(src, dst, cols, src_rs, dst_rs, sdiv, hdiv, uv_rs, rows
             # `sp + BLUE`, so it holds the BLUE channel in both orders and `r` holds red. Swapping
             # the literals here (as the CPU's own blueIdx does when it swaps pointers instead of
             # indices) would apply the blue/red permutation twice.
-            if F32_CPU_SEPARATE4:
-                # Source-channel order matters even without fusion (RGB vs BGR).
-                a = tl.load(src + sp, mask=m, other=0).to(tl.float32)
-                e = tl.load(src + sp + 2, mask=m, other=0).to(tl.float32)
-                if BLUE == 0:
-                    p0, p2 = _triton_mul_rn(a, 0.114), _triton_mul_rn(e, 0.299)
-                else:
-                    p0, p2 = _triton_mul_rn(a, 0.299), _triton_mul_rn(e, 0.114)
-                y = _triton_add_rn(_triton_add_rn(p0, _triton_mul_rn(g, 0.587)), p2)
-            else:
-                y = libdevice.fma(r, 0.299, libdevice.fma(g, 0.587, b * 0.114))
+            y = libdevice.fma(r, 0.299, libdevice.fma(g, 0.587, b * 0.114))
             tl.store(dst + dp, y, mask=m)
             if DCN == 4:
                 tl.store(dst + dp + 3, tl.full((BLOCK,), 1.0, tl.float32), mask=m)
@@ -340,31 +307,13 @@ def _cvtcolor_cpu_kernel(src, dst, cols, src_rs, dst_rs, sdiv, hdiv, uv_rs, rows
             b = tl.load(src + sp + BLUE, mask=m, other=0).to(tl.float32)
             g = tl.load(src + sp + 1, mask=m, other=0).to(tl.float32)
             r = tl.load(src + sp + (BLUE ^ 2), mask=m, other=0).to(tl.float32)
-            if F32_CPU_SEPARATE4:
-                a = tl.load(src + sp, mask=m, other=0).to(tl.float32)
-                e = tl.load(src + sp + 2, mask=m, other=0).to(tl.float32)
-                if BLUE == 0:
-                    p0, p2 = _triton_mul_rn(a, 0.114), _triton_mul_rn(e, 0.299)
-                else:
-                    p0, p2 = _triton_mul_rn(a, 0.299), _triton_mul_rn(e, 0.114)
-                p1 = _triton_mul_rn(g, 0.587)
-                body = _triton_add_rn(p0, _triton_add_rn(p1, p2))
-                tail = _triton_add_rn(_triton_add_rn(p0, p1), p2)
-                y = tl.where(col < (cols // 4) * 4, body, tail)
-                if OP == OP_YUV:
-                    c0 = _triton_add_rn(_triton_mul_rn(_triton_sub_rn(r, y), 0.877), 0.5)
-                    c1 = _triton_add_rn(_triton_mul_rn(_triton_sub_rn(b, y), 0.492), 0.5)
-                else:
-                    c0 = _triton_add_rn(_triton_mul_rn(_triton_sub_rn(r, y), 0.713), 0.5)
-                    c1 = _triton_add_rn(_triton_mul_rn(_triton_sub_rn(b, y), 0.564), 0.5)
+            y = libdevice.fma(b, 0.114, libdevice.fma(g, 0.587, r * 0.299))
+            if OP == OP_YUV:
+                c0 = libdevice.fma(r - y, 0.877, 0.5)
+                c1 = libdevice.fma(b - y, 0.492, 0.5)
             else:
-                y = libdevice.fma(b, 0.114, libdevice.fma(g, 0.587, r * 0.299))
-                if OP == OP_YUV:
-                    c0 = libdevice.fma(r - y, 0.877, 0.5)
-                    c1 = libdevice.fma(b - y, 0.492, 0.5)
-                else:
-                    c0 = libdevice.fma(r - y, 0.713, 0.5)
-                    c1 = libdevice.fma(b - y, 0.564, 0.5)
+                c0 = libdevice.fma(r - y, 0.713, 0.5)
+                c1 = libdevice.fma(b - y, 0.564, 0.5)
             tl.store(dst + dp, y, mask=m)
             if OP == OP_YUV:
                 tl.store(dst + dp + 1, c1, mask=m)   # [Y, U, V]
@@ -376,32 +325,18 @@ def _cvtcolor_cpu_kernel(src, dst, cols, src_rs, dst_rs, sdiv, hdiv, uv_rs, rows
             # CV_32F inverse. y is added outside the chroma term, exactly as the CPU does
             # (color_yuv.simd.hpp); 0.5 is ColorChannel<float>::half() exactly.
             y = tl.load(src + sp + 0, mask=m, other=0).to(tl.float32)
-            if F32_CPU_SEPARATE4:
-                if OP == OP_YUV:
-                    cb = _triton_sub_rn(tl.load(src + sp + 1, mask=m, other=0).to(tl.float32), 0.5)
-                    cr = _triton_sub_rn(tl.load(src + sp + 2, mask=m, other=0).to(tl.float32), 0.5)
-                    bb = _triton_add_rn(y, _triton_mul_rn(cb, 2.032))
-                    gg = _triton_add_rn(_triton_add_rn(y, _triton_mul_rn(cb, -0.395)), _triton_mul_rn(cr, -0.581))
-                    rr = _triton_add_rn(y, _triton_mul_rn(cr, 1.140))
-                else:
-                    cr = _triton_sub_rn(tl.load(src + sp + 1, mask=m, other=0).to(tl.float32), 0.5)
-                    cb = _triton_sub_rn(tl.load(src + sp + 2, mask=m, other=0).to(tl.float32), 0.5)
-                    bb = _triton_add_rn(y, _triton_mul_rn(cb, 1.773))
-                    gg = _triton_add_rn(_triton_add_rn(y, _triton_mul_rn(cb, -0.344)), _triton_mul_rn(cr, -0.714))
-                    rr = _triton_add_rn(y, _triton_mul_rn(cr, 1.403))
+            if OP == OP_YUV:
+                cb = tl.load(src + sp + 1, mask=m, other=0).to(tl.float32) - 0.5
+                cr = tl.load(src + sp + 2, mask=m, other=0).to(tl.float32) - 0.5
+                bb = libdevice.fma(cb, 2.032, y)
+                gg = libdevice.fma(cr, -0.581, libdevice.fma(cb, -0.395, y))
+                rr = libdevice.fma(cr, 1.140, y)
             else:
-                if OP == OP_YUV:
-                    cb = tl.load(src + sp + 1, mask=m, other=0).to(tl.float32) - 0.5
-                    cr = tl.load(src + sp + 2, mask=m, other=0).to(tl.float32) - 0.5
-                    bb = libdevice.fma(cb, 2.032, y)
-                    gg = libdevice.fma(cr, -0.581, libdevice.fma(cb, -0.395, y))
-                    rr = libdevice.fma(cr, 1.140, y)
-                else:
-                    cr = tl.load(src + sp + 1, mask=m, other=0).to(tl.float32) - 0.5
-                    cb = tl.load(src + sp + 2, mask=m, other=0).to(tl.float32) - 0.5
-                    bb = libdevice.fma(cb, 1.773, y)
-                    gg = libdevice.fma(cr, -0.714, libdevice.fma(cb, -0.344, y))
-                    rr = libdevice.fma(cr, 1.403, y)
+                cr = tl.load(src + sp + 1, mask=m, other=0).to(tl.float32) - 0.5
+                cb = tl.load(src + sp + 2, mask=m, other=0).to(tl.float32) - 0.5
+                bb = libdevice.fma(cb, 1.773, y)
+                gg = libdevice.fma(cr, -0.714, libdevice.fma(cb, -0.344, y))
+                rr = libdevice.fma(cr, 1.403, y)
             tl.store(dst + dp + BLUE, bb, mask=m)
             tl.store(dst + dp + 1, gg, mask=m)
             tl.store(dst + dp + (BLUE ^ 2), rr, mask=m)

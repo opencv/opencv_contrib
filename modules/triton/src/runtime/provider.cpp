@@ -300,7 +300,8 @@ std::string KernelKey::text() const
         o << (i ? "," : "") << constexprs[i].first << "=" << constexprs[i].second;
     o << ";nw=" << cfg.num_warps << ";ns=" << cfg.num_stages << ";target=" << target.backend << ":"
       << target.arch << ":" << target.warp_size << ";compiler=" << toolchain.compiler
-      << ";source=" << toolchain.source_sha256;
+      << ";source=" << toolchain.source_sha256 << ";toolchain=" << toolchain.toolchain_id
+      << ";helper=" << toolchain.helper_sha256 << ";driver=" << toolchain.driver_version;
     return o.str();
 }
 

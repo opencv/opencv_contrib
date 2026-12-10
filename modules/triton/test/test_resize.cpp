@@ -30,6 +30,7 @@ static std::string label(const RouteCase &c, int type, const char *layout)
 // Every case on a non-default stream: whole images, new output buffer.
 TEST(Triton_Resize, RoutesWholeImagesOnStream)
 {
+    applyTestTag(CV_TEST_TAG_VERYLONG);
     if (!ready())
         throw SkipTestException("no Triton backend");
     uint64 seed = 1;
@@ -53,6 +54,7 @@ TEST(Triton_Resize, RoutesWholeImagesOnStream)
 // address), the result equals the oracle, nothing outside the destination ROI is written.
 TEST(Triton_Resize, RoutesRoiAndOutputReuse)
 {
+    applyTestTag(CV_TEST_TAG_VERYLONG);
     if (!ready())
         throw SkipTestException("no Triton backend");
     uint64 seed = 100000;
@@ -285,6 +287,7 @@ TEST(Triton_Boundary, RejectsForeignBuffersAndStreamsBeforeAllocation)
 
 TEST(Triton_Boundary, ExplicitProducerConsumerAndSustainedReuse)
 {
+    applyTestTag(CV_TEST_TAG_VERYLONG);
     if (!ready())
         throw SkipTestException("no Triton backend");
     const double matrix[6] = {1, 0, 0, 0, 1, 0};

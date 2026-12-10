@@ -24,7 +24,11 @@ namespace triton
 //! @{
 
 /** @brief One device-resident 2-D image: the address of its first element, its size, type and
- * row pitch in BYTES. A ROI view is described by its own first element and the parent's pitch. */
+ * row pitch in BYTES. A ROI view is described by its own first element and the parent's pitch.
+ * The caller owns the allocation and retains it until stream completion. Images
+ * used in graph capture remain valid throughout every later replay that uses them.
+ * Native graph ownership retains the runtime's modules and staging resources.
+ */
 struct CV_EXPORTS DeviceImage
 {
     std::uintptr_t ptr = 0; //!< device address of element (0, 0)
@@ -34,6 +38,7 @@ struct CV_EXPORTS DeviceImage
 };
 
 /** @brief Return whether device is usable on the configured backend.
+ * Compiler availability is checked when an operation requires compilation.
  * @param device Backend device index.
  */
 CV_EXPORTS bool haveDevice(int device);

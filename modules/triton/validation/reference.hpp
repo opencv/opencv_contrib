@@ -134,23 +134,34 @@ inline double warpF32Tolerance(double value)
 {
     return triton_validation::numeric::warpF32Tolerance(value);
 }
-inline double cvtF32Tolerance(double reference, double inputScale, bool absoluteCap = false)
+inline double cvtF32Tolerance(double reference, double inputScale)
 {
-    return triton_validation::numeric::cvtF32Tolerance(reference, inputScale, absoluteCap);
+    return triton_validation::numeric::cvtF32Tolerance(reference, inputScale);
 }
+
+struct CvtErrorStats
+{
+    double maxAbsolute = 0.;
+    double inputScaleAtMaxAbsolute = 0.;
+    double referenceAtMaxAbsolute = 0.;
+    double maxRatio = 0.;
+};
+
 /** cvtColor's numeric owner, shared by accuracy/perf and device fixtures.
  * Exact paths retain the existing NORM_INF == 0 comparison; floating arithmetic
  * uses only the input channels of the corresponding pixel, never an image max.
  */
 inline ::testing::AssertionResult meetsCvtContract(const Mat &got, const Mat &reference,
                                                    const Mat &input, bool arithmetic,
-                                                   bool absoluteCap = false)
+                                                   CvtErrorStats *stats = nullptr)
 {
     if (got.size() != reference.size() || got.type() != reference.type())
         return ::testing::AssertionFailure() << "cvtColor output size/type mismatch";
     if (got.depth() != CV_32F || !arithmetic)
     {
         const double difference = cv::norm(got, reference, NORM_INF);
+        if (stats)
+            stats->maxAbsolute = std::max(stats->maxAbsolute, difference);
         if (difference == 0)
             return ::testing::AssertionSuccess();
         return ::testing::AssertionFailure() << "cvtColor exact path |diff| " << difference;
@@ -178,9 +189,19 @@ inline ::testing::AssertionResult meetsCvtContract(const Mat &got, const Mat &re
                 if (!std::isfinite(expected) || !std::isfinite(actual))
                     return ::testing::AssertionFailure()
                            << "non-finite cvtColor result at " << x << "," << y;
-                const double ratio = std::abs(actual - expected) /
-                                     cvtF32Tolerance(expected, inputScale, absoluteCap);
+                const double difference = std::abs(actual - expected);
+                const double ratio = difference / cvtF32Tolerance(expected, inputScale);
                 worst = std::max(worst, ratio);
+                if (stats)
+                {
+                    stats->maxRatio = std::max(stats->maxRatio, ratio);
+                    if (difference > stats->maxAbsolute)
+                    {
+                        stats->maxAbsolute = difference;
+                        stats->inputScaleAtMaxAbsolute = inputScale;
+                        stats->referenceAtMaxAbsolute = expected;
+                    }
+                }
                 if (ratio > 1)
                     ++bad;
             }

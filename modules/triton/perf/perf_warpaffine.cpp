@@ -6,7 +6,8 @@
 // Warmed public-call timing with optional same-device native CUDA comparisons.
 // The selected CPU reference and cv::cuda::warpAffine use different sampling
 // arithmetic; timing ratios do not imply numerical equivalence.
-// Compilation, first load and output allocation occur before the timed cycle.
+// Compilation, first load and output allocation occur before the timed cycle. Per-submission
+// table preparation, upload and temporary allocations remain in the cycle.
 // Public submission and stream completion are included. Host overhead can
 // dominate short operations; these rows are not isolated kernel timings.
 #include "perf_cases.hpp"
@@ -34,7 +35,7 @@ PERF_TEST_P(Sz_Interp_Dtype, TritonWarpAffine, warpPerfCases())
     triton_validation::Image src;
     src.upload(host);
     triton_validation::Stream stream;         // explicit non-default stream
-    triton_validation::Image dst(size, type); // preallocated: reused, excluded from the cycle
+    triton_validation::Image dst(size, type); // output allocation precedes the cycle
 
     for (int i = 0; i < 20; ++i)
         triton_validation::warpAffine(src, dst, M, size, GET_PARAM(3), cv::BORDER_REPLICATE,

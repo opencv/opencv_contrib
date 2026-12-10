@@ -38,6 +38,10 @@ def main():
     for generator in ('make_kernels_cpu_hip.py', 'port_hip_runtime.py'):
         subprocess.run([sys.executable, '-B', str(module / 'tools' / generator), '--check'], check=True)
     runtime = module / 'src' / 'runtime'
+    subprocess.run(
+        [sys.executable, "-B", str(module / "test/cpu/test_cache.py"),
+         str(module / "tools/compile_helper.py")], check=True
+    )
     with tempfile.TemporaryDirectory(prefix='opencv-triton-source-') as temporary:
         binary = Path(temporary) / 'protocol-check'
         command = shlex.split(args.cxx) + ['-std=c++17', '-O2', '-ffp-contract=off',
@@ -46,7 +50,8 @@ def main():
         command += [str(runtime / name) for name in
                     ('resize_plan.cpp', 'provider.cpp', 'compile_protocol.cpp')]
         subprocess.run(command + ['-o', str(binary)], check=True)
-        subprocess.run([str(binary), sys.executable, temporary], check=True)
+        subprocess.run([str(binary), sys.executable, temporary,
+                        str(module / 'tools' / 'compile_helper.py')], check=True)
         lifetime = Path(temporary) / 'lifetime-check'
         subprocess.run(shlex.split(args.cxx) + ['-std=c++17', '-O2', '-Wall', '-Wextra',
                        '-Werror', '-pthread', '-I' + str(runtime),

@@ -1,9 +1,10 @@
 Building and using the CUDA backend {#tutorial_triton_cuda_first_use}
 ===================================
 
-Build the CUDA backend, run the public GpuMat entries and check the installation.
-Choose a CUDA toolkit, driver and Triton compiler that support the actual device.
-PyTorch is not required. See @ref triton_runtime_toolchain for compiler selection,
+Build and install the CUDA backend for C++ GpuMat applications. Choose a CUDA
+toolkit and driver that support the actual device. A cache miss also needs a
+compatible Triton compiler. PyTorch is not required. See
+@ref triton_runtime_toolchain for compiler selection,
 ABI, cache and resource-location rules.
 
 @anchor tutorial_triton_h20_first_use
@@ -15,44 +16,58 @@ for every machine or source revision. Follow the
 for general prerequisites. Record the actual driver and loaded libraries when
 validating a build.
 
-Configure and build
--------------------
+Quick build
+-----------
 
 Choose matching OpenCV and contrib sources. Keep build and install directories
-outside the source tree. A Python environment with NumPy and matching Python
-development headers is needed for bindings. The compiler interpreter can be
-the same interpreter or another interpreter that imports Triton 3.6.0.
+outside the source tree. Select a Python interpreter that imports Triton 3.6.0
+for JIT compilation. The developer build below also enables OpenCV's Python
+bindings, which have their own interpreter setting.
 
 ```sh
-python3 -m venv <venv>
-<venv>/bin/python -m pip install numpy triton==3.6.0
 cmake -S <opencv> -B <build> -G Ninja \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=<install> \
   -DOPENCV_EXTRA_MODULES_PATH=<opencv_contrib>/modules \
-  -DBUILD_LIST=core,imgproc,imgcodecs,cudev,triton,python3,python_bindings_generator,ts \
+  -DBUILD_LIST=core,imgproc,cudev,triton \
   -DBUILD_opencv_triton=ON -DTRITON_BACKEND=cuda -DWITH_CUDA=ON \
   -DCUDA_TOOLKIT_ROOT_DIR=<cuda-toolkit> \
   -DCUDA_ARCH_BIN=<compute-capability> -DCUDA_ARCH_PTX= \
-  -DPYTHON3_EXECUTABLE=<venv>/bin/python \
-  -DTRITON_PYTHON_EXECUTABLE=<venv>/bin/python \
-  -DBUILD_EXAMPLES=ON -DBUILD_TESTS=ON -DBUILD_PERF_TESTS=ON \
-  -DINSTALL_TESTS=ON
+  -DTRITON_PYTHON_EXECUTABLE=<compiler-python> \
+  -DBUILD_EXAMPLES=OFF -DBUILD_TESTS=OFF -DBUILD_PERF_TESTS=OFF
 cmake --build <build> --parallel
 cmake --install <build>
 ```
 
 For the H20 example, use CUDA 12.8 and `CUDA_ARCH_BIN=9.0`.
-Check the CMake summary for the selected CUDA toolkit, device architecture,
-Python headers/library and module list. `TRITON_PYTHONPATH` is optional if the
-compiler interpreter already imports the intended Triton package. Kernels are
-compiled on first use, rather than during the OpenCV build.
+Check the CMake summary for the selected CUDA toolkit, device architecture and
+module list. `TRITON_PYTHONPATH` is optional if the compiler interpreter already
+imports the intended Triton package. Kernels are compiled on first use, rather
+than during the OpenCV build. For deployment with precompiled artifacts, see
+@ref triton_runtime_toolchain for runtime-only configuration and cache identity.
 
-Native CUDA performance comparisons are disabled by default. To include them,
-set `TRITON_PERF_WITH_NATIVE_BASELINE=ON` with `BUILD_PERF_TESTS=ON`, and include
-both `cudawarping` and `cudaimgproc` in `BUILD_LIST`. They are perf-only, not
-production dependencies. With baselines enabled, an unfiltered
-`opencv_perf_triton` run executes both sets. The performance-test section in
-`doc/validation.markdown` lists the gtest filters for selecting one set.
+Developer build
+---------------
+
+Reconfigure the quick build to add Python bindings, samples, tests and native CUDA comparisons:
+
+Select a Python environment with NumPy, matching development headers and Triton
+3.6.0. Set `PYTHON3_EXECUTABLE` to the binding interpreter and
+`TRITON_PYTHON_EXECUTABLE` to the compiler interpreter.
+
+```sh
+cmake -S <opencv> -B <build> \
+  -DBUILD_LIST=core,imgproc,imgcodecs,cudev,triton,python3,python_bindings_generator,ts,cudawarping,cudaimgproc \
+  -DPYTHON3_EXECUTABLE=<binding-python> \
+  -DTRITON_PYTHON_EXECUTABLE=<compiler-python> \
+  -DBUILD_EXAMPLES=ON -DBUILD_TESTS=ON -DBUILD_PERF_TESTS=ON \
+  -DINSTALL_TESTS=ON -DTRITON_PERF_WITH_NATIVE_BASELINE=ON
+cmake --build <build> --parallel
+cmake --install <build>
+```
+
+Native comparisons use `cudawarping` and `cudaimgproc` as performance dependencies.
+`TRITON_PERF_WITH_NATIVE_BASELINE` defaults to `OFF`. Select the accuracy and
+performance cases using the [validation guide][validation].
 
 `cudev` is required by OpenCV's CUDA build. It provides CUDA template support
 and is unrelated to cuBLAS or cuFFT. `BUILD_LIST` is an allowlist: setting
@@ -101,7 +116,7 @@ Repeat these exports in a new terminal. For an installation check, leave
 When using OpenCV's package loader, `cv2._native.__file__` identifies the native
 extension as well as `cv2.__file__` identifying the loader.
 
-The examples use public GpuMat calls and explicit streams:
+The developer build provides samples using public GpuMat calls and explicit streams:
 
 ```sh
 <build>/bin/example_triton_resize
@@ -115,7 +130,8 @@ A Python pipeline can use the same operations:
 import cv2 as cv
 import numpy as np
 
-assert cv.triton.haveBackend()
+assert hasattr(cv, "triton"), "Select an OpenCV installation with Triton bindings"
+assert cv.triton.backendName() == "cuda-jit", "This example requires the CUDA backend"
 stream = cv.cuda_Stream()
 image = np.random.default_rng(7).integers(0, 256, (96, 128, 3), dtype=np.uint8)
 src = cv.cuda_GpuMat()
@@ -129,37 +145,20 @@ stream.waitForCompletion()
 result = warped.download()
 ```
 
-Retain inputs and outputs until stream completion. For transparent borders,
+Retain inputs and outputs until stream completion. Captured images must remain
+valid throughout every later replay that uses them. For transparent borders,
 initialize the destination before calling warpAffine. See
 @ref tutorial_triton_warpaffine for reference arithmetic and accuracy bounds.
 
 Tests and performance
 ---------------------
 
-```sh
-<build>/bin/opencv_test_triton --gtest_list_tests
-<build>/bin/opencv_test_triton --gtest_output=xml:accuracy.xml
-<venv>/bin/python <opencv_contrib>/modules/triton/misc/python/test/test_triton.py -v
-<build>/bin/opencv_perf_triton --gtest_list_tests
-```
-
-The Python tests use OpenCV's test helpers; add
-`<opencv>/modules/python/test` to `PYTHONPATH` as needed. Some CPU numerical
-checks intentionally skip when the linked OpenCV CPU build is not their fixed
-reference configuration. Review the skip reason and keep the same installed
-`cv2`. Standard OpenCV list/filter/XML options select test cases. Review actual failures and skips,
-including tests requiring a second device. To check perf wiring without running
-the entire performance matrix, run one representative case from each operation:
-
-```sh
-<build>/bin/opencv_perf_triton \
-  --gtest_filter='*TritonResize.TritonResize/0:*TritonCvtColor.TritonCvtColor/0:*TritonWarpAffine.TritonWarpAffine/0' \
-  --perf_min_samples=10 --perf_force_samples=10 --gtest_output=xml:perf-smoke.xml
-```
-
-This checks test wiring only. Select performance workloads with
-`--gtest_filter`; warmed public-call timing includes submission and stream
-completion. It is distinct from isolated kernel or graph replay timing.
+The developer build provides CUDA Python bindings, samples, `opencv_test_triton`
+and `opencv_perf_triton`. Set `PYTHON3_EXECUTABLE` and
+`TRITON_PYTHON_EXECUTABLE` to the selected binding/compiler interpreters. Use the
+[validation guide][validation] for test discovery, filters, extended cases and
+performance timing. Python tests use OpenCV's test helpers under
+`<opencv>/modules/python/test`.
 
 Installation and cache checks
 -----------------------------
@@ -224,3 +223,14 @@ cache and the nonexistent interpreter to verify a visible `toolchain_unavailable
 exception. That last command is expected to exit with an error, not succeed or
 silently fall back. These checks exercise the module artifact cache; they do not
 measure a fully cold compiler cache.
+
+<!--
+@cond
+-->
+[validation]: ../doc/validation.markdown
+<!--
+@endcond
+[validation]: @ref tutorial_triton_validation
+@cond
+-->
+<!-- @endcond -->

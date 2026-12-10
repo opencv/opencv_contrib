@@ -1,9 +1,10 @@
 Maintaining the Triton module {#tutorial_triton_maintenance}
 =============================
 
-Read by task: [source and call flow](#source-layout), [terms](#terms),
+Navigate to [source and call flow](#source-layout), [terms](#terms),
 [errors](#error-messages), [resource lifetime](#cleanup),
-[compiler/cache](#runtime-toolchain), [generated sources](#generated-hip-sources).
+[compiler/cache](#runtime-toolchain), [generated sources](#generated-hip-sources),
+[adding an operation](#adding-an-operation).
 
 <a id="source-layout"></a>
 Source layout
@@ -11,7 +12,8 @@ Source layout
 
 All sources and generation tools needed to build the module are in this
 module directory. `kernels/` contains GPU implementations; `cpu` in a kernel
-filename means it reproduces CPU arithmetic, not that it executes on the CPU. `src/` contains
+filename denotes CPU-compatible arithmetic. These kernels execute on the GPU.
+`src/` contains
 entry validation, adapters and runtime code. Runtime resize planning is separate
 from the CPU output evaluator under `test/`; tests also compare against the
 linked OpenCV CPU implementations where documented. Keep algorithmic source
@@ -34,8 +36,9 @@ For a first source read, follow one call through these layers:
 | Layer | Start here | Responsibility |
 |---|---|---|
 | Public API | `include/opencv2/triton.hpp`, `include/opencv2/triton/device.hpp` | Input/output types, supported options and asynchronous ownership |
-| Entry validation | `src/cuda_resize_adapter.cpp`, `src/device_entries.cpp` | Output metadata, actual device views, overlap and stream admission |
+| Entry validation | `src/cuda_adapter.cpp`, `src/device_entries.cpp`, `src/entry.cpp` | Output metadata, actual device views, overlap and stream admission |
 | Operation plan | `src/runtime/provider.cpp`, `cvtcolor.cpp`, `warpaffine.cpp` | Sampling rules, kernel choice, compile key and launch shape |
+| Shared submission | `src/core.cpp` | Convert adapter views and map runtime results to OpenCV errors |
 | Backend runtime | `src/runtime/cuda_runtime.cpp` and its generated HIP counterpart | Compile/load, stream submission, caches and resource retention |
 | Device computation | `kernels/` | The arithmetic and memory accesses executed on the GPU |
 | Validation | `validation/`, `test/`, `perf/` | Shared cases, numerical references, lifecycle checks and timing |
@@ -51,38 +54,27 @@ cv::triton::<operation>
   → caller waits before reading/releasing images; runtime retains its own resources
 ```
 
-### Names used in the source
-
-These namespaces describe existing layers, not additional public APIs:
-
-| Name | Meaning / entry |
-|---|---|
-| `cv::triton` | Installed public operations and backend queries |
-| `cv::triton::detail` | Private adapter/output validation in `src/entry.hpp` and `src/core.hpp` |
-| `cv_triton_runtime` | Private device views, status, keys and backend services in `src/runtime/provider.hpp` |
-| `cv_triton_resize` | Resize planning and CPU-compatible sampling tables in `resize_plan.hpp` |
-| `cv_triton_color`, `cv_triton_warp` | Colour specifications and affine sampling plans |
-| `triton_validation` | Test/perf device adapters, selected by CMake; not installed |
-| `triton_graph` | Private HIP graph request parser in `perf/hip/graph_request.hpp` |
-
-Short local aliases do not introduce a new layer: `ref` usually names the
-resize reference/planner and `wa` the warp planner. `tr` in the HIP tests names
-`cv::triton`, `td` in the test helpers and `D` in the HIP graph tool name
-`cv::triton::detail`, and `J` in that tool names `cv_triton_runtime`.
-Check the adjacent `namespace ... = ...` declaration for a file's exact alias.
-
 `validation/` contains private shared accuracy/performance support. CMake
 selects `device_cuda.cpp` or `device_hip.cpp`; each calls its backend's public
 module entry points. These test helpers are not installed. Backend lifecycle
 tests stay in their backend-specific source lists. Update common cases and
 numerical criteria when adding support, and retain tests for unsupported inputs.
 
-Size-dependent tables are built in C++, uploaded on the caller's stream and
-cached. Cross-stream consumers wait on upload events. In-flight calls retain
-modules, tables and upload staging bytes even after cache eviction. Warm calls
-can be captured on a stream where compilation, module loads and table uploads
-are already complete. Release captured resources only under the
-[Graph resources](#graph-release) coordination and completion rules below.
+Resize geometry and color lookup tables are built on the host when
+a submission needs them. Allocation, upload, and release are ordered on the
+submission stream. Table-backed paths require the driver's stream-ordered
+allocator. Ordinary calls use a runtime-owned pool per device where the SDK
+and driver expose a native allocation limit. Each private pool requests a
+32 MiB allocation limit and has a
+configurable release threshold that defaults to 32 MiB. The pool can retain
+backing storage for the life of the process. Each call builds and uploads its own tables. An
+unavailable or exhausted pool uses the original stream-ordered allocator,
+as do requests at or above 32 MiB. The driver's backing allocations are
+granular and its reported Reserved high-water mark can exceed the allocation
+limit transiently. Applications warm the executable
+modules before capture. Capture uses the original stream allocator and
+records a table allocation, copy, and free as graph nodes and retains the
+host upload bytes with the recording graph.
 
 <a id="cleanup"></a>
 Asynchronous cleanup and context ownership
@@ -100,7 +92,7 @@ unfinished work from failed cleanup:
 | Completion query succeeds | Release references for the completed operation and attempt event cleanup. |
 | Completion query is not-ready | Retain resources for a later noncapturing check. A device-side wait alone does not prove upload host bytes can be released. |
 | Completion query fails | Retain resources and report the error through submission/reap status, diagnostics and private counters. |
-| Upload started without a valid recorded completion marker | Retain ownership until context destruction is established. |
+| Table completion marker unavailable | Retain the associated host staging until context destruction is established. |
 
 If last-owner cleanup fails, a private process-lifetime retirement queue holds
 the entire module/table owner, including upload host bytes. Noncapturing
@@ -129,6 +121,8 @@ Primary-context ownership follows these rules:
   threads do not add retains.
 - HIP's `hipCtxGetId` path and its fallback share that owner. The fallback registry
   adds identity metadata, not another retain.
+- HIP cleanup on a different device restores both the caller thread's runtime
+  device and its driver context.
 - Static teardown does not release the owner after the driver may be gone.
   Arbitrary primary-context resets and private contexts are unsupported by this fallback.
 
@@ -136,35 +130,24 @@ Primary-context ownership follows these rules:
 Graph resources {#triton_graph_release}
 --------------------------------------
 
-`releaseGraphResources()` drops **all capture holds maintained by this loaded
-module's selected backend runtime**, across its host threads and recorded
-contexts. It has no graph argument and is not scoped to the calling thread,
-current context or one graph. Other independently loaded runtimes and caller
-image storage have separate ownership.
+Each native graph owns the module and staging references for the calls it
+captures. Its executable keeps those references through in-flight replays.
+Destroying one graph leaves independently captured graphs usable.
 
-The application coordinates this sequence across every participating thread:
+On CUDA, a capture that records table allocation and free nodes must be
+replayed as a top-level graph. CUDA 12.8 prohibits cloning or embedding such
+a graph, and allows one live executable per source graph at a time. Capture
+separately when multiple independent executables are needed. See the
+[CUDA 12.8 Driver API graph restrictions](https://docs.nvidia.com/cuda/archive/12.8.0/cuda-driver-api/group__CUDA__GRAPH.html).
 
-1. Stop new related capture, replay and concurrent operator submissions.
-2. Confirm every submitted related replay has completed on its actual stream,
-   or through an event ordered after it. Waiting on an unrelated stream is insufficient.
-3. Destroy or permanently disable all related graph executables, preventing future replay.
-4. Call `cv::triton::releaseGraphResources()` while that coordination remains in effect.
+Normal submissions collect retired owners. Applications can also call
+@ref cv::triton::releaseGraphResources outside capture to collect owners
+that have already retired. It does not force retirement or fence asynchronous
+work. The caller retains input and output images throughout every later replay
+that uses them and until all such executions finish.
 
-Destroying the graph template used for instantiation does not disable its
-executables. Destroying an executable is also not evidence that its submitted
-GPU work has completed. The runtime does not track those executable handles.
-Its mutex protects capture-hold bookkeeping; it does not stop another thread
-from capturing or submitting again, and the release call is not a completion
-fence. Driver resource destruction may itself block, but that is not a substitute
-for the explicit completion check above. Normal submission adds no new global
-synchronization for this contract.
-
-Backend API references: CUDA Driver API 12.8.1,
-[`cuGraphDestroy` and `cuGraphExecDestroy`](https://docs.nvidia.com/cuda/archive/12.8.1/cuda-driver-api/group__CUDA__GRAPH.html);
-HIP 7.2.0,
-[`hipGraphDestroy` and `hipGraphExecDestroy`](https://rocm.docs.amd.com/projects/HIP/en/docs-7.2.0/reference/hip_runtime_api/modules/graph_management.html).
-The application must satisfy the module's completion/ownership preconditions
-rather than infer them from a destroy call returning.
+See the [CUDA user object documentation](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/cuda-graphs.html)
+and [HIP graph management API](https://rocm.docs.amd.com/projects/HIP/en/docs-7.2.0/reference/hip_runtime_api/modules/graph_management.html).
 
 <a id="runtime-toolchain"></a>
 Runtime compiler, ABI and cache {#triton_runtime_toolchain}
@@ -178,25 +161,74 @@ Build commands and toolkit examples are maintained in
 [CUDA setup][cuda-setup] and
 [HIP setup][hip-setup].
 
-The compile key includes source identity, kernel signature, compile-time
-parameters, launch options, target and compiler version. The runtime checks
+The compile key identifies the source, signature, compile-time parameters,
+launch options, target, compiler distribution and backend toolchain, helper
+content, and driver version. The manifest records the driver used at compilation. The runtime checks
 manifest and binary hashes before loading disk artifacts. An unsupported
 compiler launch ABI is rejected. See [architecture and ownership](#architecture) for table uploads,
 stream dependencies and in-flight ownership.
 
-The writable cache defaults to `~/.cache/opencv/triton`. The following runtime
-settings override configured defaults:
+<a id="runtime-settings"></a>
+@anchor triton_runtime_settings
 
-| Setting | Purpose |
-|---|---|
-| `OPENCV_TRITON_CACHE_DIR` | Artifact cache directory |
-| `OPENCV_TRITON_RESOURCES` | Kernel and helper resource directory |
-| `OPENCV_TRITON_PYTHON` | Compiler interpreter |
-| `OPENCV_TRITON_PYTHONPATH` | Compiler Python import path |
+### Runtime settings
+
+Set these variables before starting the process. Values read on first use stay
+fixed for that process. Empty values select the defaults below.
+
+| Variable | Default | Read when | Purpose |
+|---|---|---|---|
+| `OPENCV_TRITON_PYTHON` | Configured `TRITON_PYTHON_EXECUTABLE` | First runtime configuration | Interpreter for the compile helper |
+| `OPENCV_TRITON_PYTHONPATH` | Configured `TRITON_PYTHONPATH` | First runtime configuration | Compiler import path |
+| `OPENCV_TRITON_COMPILER` | Configured `triton-<version>`, or `unknown` | First runtime configuration | Compiler version label in keys and launcher ABI checks |
+| `OPENCV_TRITON_TOOLCHAIN_ID` | Configuration-time fingerprint when using the configured import path | First compiled-module lookup without an executable interpreter | SHA256 compiler/toolchain identity for prepopulated-cache deployment |
+| `OPENCV_TRITON_CACHE_DIR` | `$XDG_CACHE_HOME/opencv/triton`, otherwise `$HOME/.cache/opencv/triton`, otherwise `/tmp/opencv/triton` | First runtime configuration | Artifact cache root and private compiler cache |
+| `OPENCV_TRITON_CACHE_MAX_BYTES` | 1073741824 (1 GiB) | First compiled-module lookup and each helper invocation | Disk cache budget in decimal bytes |
+| `OPENCV_TRITON_TABLE_POOL_RETAIN_BYTES` | 33554432 (32 MiB), capped at that value | First ordinary table allocation | Per-device private pool release threshold in decimal bytes. Zero selects the stream device's current pool. |
+| `OPENCV_TRITON_COMPILE_TIMEOUT` | 300 seconds | First runtime configuration | Compile-helper deadline |
+| `OPENCV_TRITON_RESOURCES` | Library-relative installed resources, configured static install path, then source tree | First runtime configuration | Directory containing `kernels/` and `tools/compile_helper.py`. Invalid overrides fall back to resource discovery. |
+| `ROCM_PATH` | Configured `TRITON_ROCM_PATH` | First HIP runtime configuration | Toolkit root passed to the HIP compiler helper |
+
+The helper sets `TRITON_CACHE_DIR` to the private `.triton` directory inside the
+artifact cache. `OPENCV_TRITON_CACHE_LOCK_FD` is the helper's inherited lock descriptor.
+`OPENCV_TRITON_HELPER_TEST_FAULT` is a test-only fault injection hook described in
+`tools/compile_helper.py`.
 
 Installation places resources under `share/opencv5/triton`, resolved relative
-to the module library. A disk-cache hit runs without the compiler interpreter;
-a cache miss with no usable compiler raises a toolchain error.
+to the module library. With an available interpreter, the first use in a
+process identifies its effective compiler. Runtime-only deployments can
+prepopulate the disk cache using the configuration-time compiler, or provide
+the matching fingerprint as `OPENCV_TRITON_TOOLCHAIN_ID`. The latter is
+printed by `compile_helper.py --identify cuda` or `--identify hip` with the
+compiler's build environment. A missing artifact in a runtime-only deployment
+reports a toolchain error.
+
+If CMake failed to identify the compiler version, the built-in version label
+is `unknown`. When supplying a compatible compiler after installation, set
+`OPENCV_TRITON_PYTHON` to its executable and `OPENCV_TRITON_COMPILER=triton-3.6.0`
+to its version label, or reconfigure and rebuild with that compiler. To load a
+prepopulated cache without Python, use the compiler version label and toolchain
+fingerprint recorded for those artifacts.
+
+Compiler identity is fixed on first use in a process. Restart the application
+after correcting an interpreter or toolchain identification failure.
+
+Readers share a cache lock while checking and copying an artifact. Compilation,
+publication and eviction take the exclusive lock. Disk reads refresh entry
+recency at most once a minute. In-process module hits use only memory.
+The budget covers artifacts, staging, quarantine, the nested compiler cache
+and compiler identity receipts. A writable cache with a usable compiler helper
+applies a new or reduced budget on first use in a process. The helper also
+checks the budget when it publishes artifacts or receipts. Under pressure it
+discards quarantine and compiler intermediates, then the oldest artifacts,
+targeting 80% of the limit while retaining the artifact just published.
+Compilation can temporarily use more space. Disk loading enforces the limit
+on each artifact including its manifest, even in runtime-only deployments.
+Processes sharing a writable cache should use the same budget.
+
+Compiler requests use unnamed temporary files. Helper maintenance removes
+abandoned artifact staging. Older runtimes may leave named `.req-*` files.
+Those legacy files can be cleared after processes using the older runtime exit.
 
 The helper stores its private Triton compiler cache under
 `<OPENCV_TRITON_CACHE_DIR>/.triton`, alongside the verified module artifacts.
@@ -241,43 +273,59 @@ in `tools/port_hip_runtime.py`. Edit these sources rather than generated files.
 Preserve layout and alignment guards in the planners and runtime.
 Configure checks reject stale generated files.
 
-Build and test
---------------
+<a id="adding-an-operation"></a>
+Adding a new operation
+----------------------
 
-Use out-of-source builds. Check disabled-module builds and enable
-`BUILD_TESTS`, `BUILD_PERF_TESTS`, `BUILD_EXAMPLES` and Python bindings as needed.
-The Python used for bindings and the interpreter used by the runtime compiler
-are selected independently. Use the intended installed extension and libraries
-when testing an installation or a relocated prefix.
+1. Define supported depths, channels, layouts, modes, output metadata and
+   deterministic numerical rules. Document the CPU correctness reference and
+   tolerances in the operation guide.
+2. Add shared metadata validation in `src/entry.hpp` and `src/entry.cpp`, then
+   request validation and a launch plan under `src/runtime/`. Follow the existing
+   resize, colour or affine plan. Validate output metadata before allocating it
+   and actual device layout, ownership and overlap before submission.
+3. Implement the Triton kernel under `kernels/`. Specify runtime arguments,
+   constexpr specialization and launch options in the plan and compile key.
+   Register resources in `CMakeLists.txt` and runtime resource discovery. Extend
+   `tools/make_kernels_cpu_hip.py` and `tools/port_hip_runtime.py` for HIP support,
+   then regenerate their outputs. Preserve the verified launch ABI and existing
+   stream, temporary allocation and graph ownership handling.
+4. Declare C++ GpuMat/InputArray and DeviceImage entries in the installed headers.
+   Use the shared validation and plan from `src/cuda_adapter.cpp` and
+   `src/device_entries.cpp`, mapping runtime results through `src/core.cpp`.
+   Provide HIP GpuMat refusal symbols in `src/gpumat_adapter_unavailable.cpp`.
+   If Python exposure is needed, add a wrapper in `src/python_entries.cpp` and
+   the installed header, following the existing `*ForPython` entries.
+5. Add shared cases and numerical comparisons in `validation/`, accuracy coverage
+   under `test/`, and public-call timing in `perf/`. Keep native context, stream
+   and graph checks in backend-specific tests. Check rejected inputs, pitched
+   ROIs, output guards, asynchronous ordering and capture ownership for new paths.
+6. Update the README support table and operation guide. Run the source checker,
+   enabled backend tests and affected Python/performance cases using the
+   [validation guide][validation]. Record the tested commit and device/toolchain.
 
-`opencv_test_triton` uses the common backend cases. CUDA builds add CUDA
-lifecycle tests; HIP also provides `opencv_test_triton_hip`. Use the standard
-OpenCV list/filter/XML options and review failures and skipped tests.
+Test integration
+----------------
 
-Accuracy tests list private reference/protocol sources explicitly in CMake and
-compile them as separate translation units. CUDA input-validation tests also compile
-the private colour/warp plans into the test executable, without exporting those
-functions from the module. Separate compilation is not an independent algorithmic
-oracle: numerical independence still comes from the selected references and
-checks. Keep each support source listed once per executable. Do not include a
-`.cpp` file from another `.cpp`, or add an OBJECT library merely to hide duplicate
-definitions. Check ordinary and world shared/static linking after changing this
-boundary. The plan's no-contraction option is source-local, so a world build
-does not change imgproc's floating-point compilation.
+`validation/device_cuda.cpp` exercises public GpuMat operations and
+`validation/device_hip.cpp` exercises public DeviceImage operations. Common cases
+cover cross-platform numerical behavior, layouts and types. Backend-specific tests
+cover native APIs, context and stream ownership, graph lifetimes and driver behavior.
+Python tests cover wrappers, argument forwarding and error behavior. CPU controls
+cover compilation/cache protocols, resource lifetimes and generation consistency.
 
-`opencv_perf_triton` measures warmed public calls with stream completion on an
-explicit non-default stream. Generated sanity data checks repeatability;
-independent accuracy tests check numerical behavior. Triton cases live in
-`perf/perf_*.cpp`; optional native CUDA cases and their SDK headers live in
-`perf/baseline/`. Both use the workload definitions in `perf/perf_cases.hpp`.
-The baseline sources and CUDA comparison dependencies are excluded unless
-`TRITON_PERF_WITH_NATIVE_BASELINE=ON`. The same executable then contains both
-sets; use the filters in the validation guide to select one. Preserve comparable
-inputs, devices and timing boundaries when reporting performance.
+List private reference and protocol sources once per executable in CMake and
+compile them as separate translation units. Preserve source-local no-contraction
+options when testing ordinary and world shared/static builds. Numerical references
+are documented in each operation guide.
 
-For deployment/cache checks, use [runtime compilation and cache](#runtime-toolchain) and the backend
-tutorials. Backend launch defaults and specialized layout guards are shared where
-implemented; benchmark each actual device rather than infer per-architecture tuning.
+Performance tests share workload definitions in `perf/perf_cases.hpp`. Each timed
+iteration includes the warmed public call, per-submission temporary allocations,
+table preparation and upload, and stream completion. Compilation and output
+allocation occur before timing. Optional native CUDA baselines and the HIP graph
+benchmark have their own selection controls. The [validation guide][validation]
+maintains build checks, test commands, performance selection and installed-consumer
+checks.
 
 <a id="terms"></a>
 Terms used in this module
@@ -286,7 +334,6 @@ Terms used in this module
 | Term | Meaning here |
 |---|---|
 | CPU-compatible GPU kernel | GPU code reproducing the selected CPU algorithm/rounding. The `*_cpu.py` files still execute on the GPU. See the operator numerical guides. |
-| Profile | A pattern of arithmetic observed in the linked CPU build, such as fused versus separate multiply/add or row grouping. It is not a GPU model or a performance profile. [Colour][colour-numerics] and [warp][warp-numerics] select it differently. |
 | Route | A chosen algorithm branch, such as resize copy, nearest, separable interpolation, integer-area or fractional-area sampling. |
 | Plan | C++ output metadata, coordinate/coefficient tables and launch choices prepared for a request. It is separate from GPU execution; see `src/runtime/provider.hpp`. |
 | Owner | The object keeping a resource alive. Caller image/stream owners and runtime module/table owners have separate [lifetimes](#cleanup). |
@@ -343,12 +390,14 @@ completion/teardown, and do not silently rerun the request elsewhere.
 <!--
 @cond
 -->
+[validation]: validation.markdown
 [cuda-setup]: ../tutorials/cuda_setup.markdown
 [hip-setup]: ../tutorials/hip_setup.markdown
 [colour-numerics]: cvtcolor.markdown#numerical-behavior
 [warp-numerics]: warpaffine.markdown#cpu-reference-and-accuracy
 <!--
 @endcond
+[validation]: @ref tutorial_triton_validation
 [cuda-setup]: @ref tutorial_triton_cuda_first_use
 [hip-setup]: @ref tutorial_triton_hip_first_use
 [colour-numerics]: @ref colour-numerics

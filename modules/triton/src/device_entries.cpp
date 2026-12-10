@@ -4,7 +4,7 @@
 
 // Copyright 2026, The FlagOS Contributors.
 // The device-pointer entries (opencv2/triton/device.hpp). Backend-neutral: compiled into every
-// build. The checks are the GpuMat entries' own (cuda_resize_adapter.cpp), stated again here
+// build. The checks are the GpuMat entries' own (cuda_adapter.cpp), stated again here
 // because those entries validate GpuMat arguments this layer does not have; the runtime then
 // applies the operation's full normalisation, exactly as for a GpuMat call.
 #include "precomp.hpp"
@@ -46,14 +46,7 @@ cv_triton_runtime::DeviceView view(const DeviceImage &m, int device)
     if (m.ptr == 0 || m.rows <= 0 || m.cols <= 0)
         CV_Error(Error::StsBadArg,
                  "cv::triton: a device image needs a non-null pointer and a positive size");
-    ImageView v;
-    v.ptr = m.ptr;
-    v.rows = m.rows;
-    v.cols = m.cols;
-    v.type = m.type;
-    v.step = m.step;
-    v.whole_rows = m.rows;
-    v.whole_cols = m.cols;
+    const ImageView v{m.ptr, m.rows, m.cols, m.type, m.step};
     // Native queries below fill the allocation bounds and current context identity.
     auto out = detail::toDeviceView(v, device, 0, 0);
 #ifdef OPENCV_TRITON_HAVE_HIP_ADAPTER

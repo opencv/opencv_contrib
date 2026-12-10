@@ -13,7 +13,12 @@
 /** @defgroup triton Triton-backed operations
  *
  * Optional GPU operations compiled on first use by Python/Triton. PyTorch is not required.
- * CUDA uses GpuMat; HIP uses opencv2/triton/device.hpp. Calls are asynchronous.
+ * CUDA image InputArray/OutputArray arguments accept CUDA_GPU_MAT only, not cv::Mat or UMat.
+ * HIP uses opencv2/triton/device.hpp. Calls are asynchronous. Retain input/output
+ * storage until stream completion. Images used in graph capture must also remain
+ * valid throughout every later replay that uses them. Native graph ownership
+ * retains the runtime's modules and staging resources.
+ * Python GpuMat bindings are provided by the *ForPython wrapper functions.
  * Unsupported inputs raise an exception without CPU or cv::cuda fallback.
  *
  * @see @ref tutorial_triton_resize
@@ -40,20 +45,17 @@ namespace triton
  */
 CV_EXPORTS_W bool haveBackend();
 
-/** @brief Name of the active backend, or an empty string if none. */
+/** @brief Return `cuda-jit` or `hip-jit` when the selected backend has a usable
+ * device, or an empty string otherwise. The device selection follows haveBackend().
+ */
 CV_EXPORTS_W String backendName();
 
-/** @brief Release all capture holds maintained by this loaded module's backend runtime.
+/** @brief Collect resources of retired native graphs.
  *
- * Caller preconditions: stop related captures, replays and concurrent submissions;
- * confirm all submitted replays complete through their streams/events; then destroy
- * or permanently disable every related graph executable before calling this function.
- * Destroying a graph template does not disable its executables; destroying an executable
- * does not establish completion of its in-flight work.
- *
- * Holds are process-local to this loaded runtime and shared across its threads/contexts,
- * not selected by graph or current context. Internal locking does not coordinate callers
- * or provide a GPU completion fence. See @ref triton_graph_release for the full contract.
+ * Native graph and graph executable lifetimes govern ownership. This call
+ * collects completed releases and leaves live graphs usable. Call outside
+ * stream capture. Normal submissions also collect retired graph resources.
+ * Retain caller-owned images throughout every replay and until its completion.
  */
 CV_EXPORTS_W void releaseGraphResources();
 

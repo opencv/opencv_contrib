@@ -4,8 +4,9 @@
 
 // Copyright 2026, The FlagOS Contributors.
 // Warmed public-call timing, including submission and stream completion, not isolated
-// kernel or graph time. Compilation, first load and reusable output allocation precede
-// the timed cycle. Optional native CUDA rows live in baseline/.
+// kernel or graph time. Compilation, first load and output allocation precede the timed cycle.
+// Per-submission table preparation, upload and temporary allocations remain in the cycle.
+// Optional native CUDA rows live in baseline/.
 // cv::cuda::resize can use different sampling/rounding from this module's CPU reference;
 // a timing comparison therefore does not establish numerical equivalence.
 #include "perf_cases.hpp"
@@ -30,7 +31,7 @@ PERF_TEST_P(Sz_Dsize_Cn_Interp, TritonResize, resizePerfCases())
     triton_validation::Image src;
     src.upload(host);
     triton_validation::Stream stream;                // explicit non-default stream
-    triton_validation::Image dst(dsize, src.type()); // preallocated: reusable, excluded
+    triton_validation::Image dst(dsize, src.type()); // output allocation precedes the cycle
 
     // Warm up compilation/module load and first-touch before measuring.
     for (int i = 0; i < 20; ++i)

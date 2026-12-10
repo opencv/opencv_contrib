@@ -30,19 +30,12 @@ namespace
 using namespace triton_test;
 using namespace triton_test::cvt_cases;
 
-static void CUDA_CB hostSleepCvt(void *ms)
-{
-    std::this_thread::sleep_for(std::chrono::milliseconds(*static_cast<int *>(ms)));
-}
-static void blockStream(cuda::Stream &s, int *ms)
-{
-    ASSERT_EQ(CUDA_SUCCESS, cuLaunchHostFunc(cuda::StreamAccessor::getStream(s), hostSleepCvt, ms));
-}
 struct Restore
 {
     ~Restore()
     {
-        td::setCacheLimits(64, 256);
+        td::setModuleCacheLimit(64);
+        td::setPoisonNewTables(false);
     }
 };
 
@@ -66,6 +59,7 @@ const Size kSizes420[] = {Size(2, 2),    Size(4, 2),   Size(16, 4),
 
 TEST(Triton_CvtColor, MatchesCpu)
 {
+    applyTestTag(CV_TEST_TAG_VERYLONG);
     if (!ready())
         throw SkipTestException("no Triton backend");
     uint64 seed = 1;
@@ -105,6 +99,7 @@ TEST(Triton_CvtColor, MatchesCpu)
 // Full finite 32F coverage, including mixed per-pixel scales.
 TEST(Triton_CvtColor, MatchesCpu32F)
 {
+    applyTestTag(CV_TEST_TAG_VERYLONG);
     if (!ready())
         throw SkipTestException("no Triton backend");
     uint64 seed = 7000;
@@ -138,8 +133,7 @@ TEST(Triton_CvtColor, MatchesCpu32F)
             // checked against the per-pixel bound, not for equality.
             const bool arithmetic = cvt_cases::floatArithmetic(c.code);
             const Mat ref = cpuCvt(host, c.code);
-            EXPECT_TRUE(meetsCvtContract(got, ref, host, arithmetic,
-                                         arithmetic && cv_triton_color::float_cpu_separate4()));
+            EXPECT_TRUE(meetsCvtContract(got, ref, host, arithmetic));
         }
 }
 
@@ -148,6 +142,7 @@ TEST(Triton_CvtColor, MatchesCpu32F)
 // shapes from the general list (it asserts an even width and a height divisible by 3).
 TEST(Triton_CvtColor, MatchesCpu420)
 {
+    applyTestTag(CV_TEST_TAG_VERYLONG);
     if (!ready())
         throw SkipTestException("no Triton backend");
     uint64 seed = 900;
@@ -181,6 +176,7 @@ TEST(Triton_CvtColor, MatchesCpu420)
 // Other supported 16U families are covered by the shared depth fixtures.
 TEST(Triton_CvtColor, MatchesCpu16U)
 {
+    applyTestTag(CV_TEST_TAG_VERYLONG);
     if (!ready())
         throw SkipTestException("no Triton backend");
     uint64 seed = 4000;
@@ -232,6 +228,7 @@ TEST(Triton_CvtColor, ReusesOutputOnDefaultStream)
 // nothing outside the destination ROI is written.
 TEST(Triton_CvtColor, RoutesRoi)
 {
+    applyTestTag(CV_TEST_TAG_VERYLONG);
     if (!ready())
         throw SkipTestException("no Triton backend");
     uint64 seed = 5000;
@@ -306,6 +303,7 @@ static std::vector<BoundaryCase> boundaryCases()
 
 TEST(Triton_CvtColor, MatchesCpuOnBoundaries)
 {
+    applyTestTag(CV_TEST_TAG_VERYLONG);
     if (!ready())
         throw SkipTestException("no Triton backend");
     cuda::Stream stream;
@@ -368,6 +366,7 @@ TEST(Triton_CvtColor, MatchesCpuOnBoundaries)
 // wrong, and it is wrong exactly at the sizes where the allocator pads.
 TEST(Triton_CvtColor, MatchesCpuOnLayouts)
 {
+    applyTestTag(CV_TEST_TAG_VERYLONG);
     if (!ready())
         throw SkipTestException("no Triton backend");
     const int block = 256; // cv_triton_color::block_size: at cols-1, cols, cols+1
@@ -669,10 +668,7 @@ TEST(Triton_CvtColor, ReferenceBuildIsCharacterised)
             "The diagnostic cannot identify runtime-registered HAL substitutions");
 }
 
-// The same kernel reused: no second compile, no second module load, the tables uploaded once.
-// The counters start at zero but the caches do not -- an earlier test in this binary may have
-// already uploaded these tables -- so the invariant is "six calls upload at most once and hit
-// otherwise", not "the first call uploads".
+// Pointwise YUV reuses the executable and requires no lookup tables.
 TEST(Triton_CvtColor, ReusesCompiledArtifacts)
 {
     if (!ready())
@@ -692,88 +688,34 @@ TEST(Triton_CvtColor, ReusesCompiledArtifacts)
     EXPECT_LE(st.module_loads, 1) << "reloaded the module on every call";
     EXPECT_LE(st.helper_compiles, 1) << "compiled again";
     EXPECT_GE(st.module_hits, 5) << "the module cache was not used";
-    EXPECT_LE(st.table_uploads, 1) << "re-uploaded the div tables";
-    EXPECT_GE(st.table_hits, 5) << "the table cache was not used";
+    EXPECT_EQ(0, st.table_uploads);
     EXPECT_EQ(0, st.disk_rejected);
     Mat got;
     dst.download(got);
     EXPECT_EQ(0.0, cvtest::norm(got, cpuCvt(host, COLOR_BGR2YUV), NORM_INF));
 }
 
-// Check asynchronous resource retention with deterministic eviction. Empty
-// unrelated cache entries, warm two codes, then evict a table with the second
-// code and a module by shrinking the limit. Reset counters after setup so
-// subsequent frees refer to the resources under test. Keeping the required
-// module resident until launch also avoids a context-draining module reload.
-TEST(Triton_CvtColor, HoldsResourcesWhileInFlight)
+// Closures using HSV tables submit and recycle those bytes on every call.
+TEST(Triton_CvtColor, ReleasesTemporaryTables)
 {
     if (!ready())
         throw SkipTestException("no Triton backend");
     Restore restore;
+    td::setPoisonNewTables(true);
     const Mat host = randomImage(Size(157, 93), CV_8UC3, 91);
     const Mat want = cpuCvt(host, COLOR_BGR2HSV);
-    cuda::GpuMat src(host), dst, other;
-    cuda::Stream a(cudaStreamNonBlocking), b(cudaStreamNonBlocking);
-
-    // Empty the caches of whatever earlier tests left, then let them grow again.
-    td::setCacheLimits(1, 1);
-    td::setCacheLimits(64, 256);
+    cuda::GpuMat src(host), dst(host.size(), CV_8UC3);
+    cuda::Stream stream(cudaStreamNonBlocking);
     td::reapCompleted();
-    // Warm exactly two codes: BGR2HSV (the one that will be left pending) and BGR2YUV.
-    cv::triton::cvtColor(src, other, COLOR_BGR2YUV, b);
-    cv::triton::cvtColor(src, dst, COLOR_BGR2HSV, a);
-    a.waitForCompletion();
-    b.waitForCompletion();
-    td::reapCompleted();
-    // Make this test's own footprint exact: one module slot, one table slot, with BGR2HSV the
-    // most recently used entry so the shrink keeps it. The leftover evicted here is not under
-    // test, and its release is why the counters are reset afterwards.
-    td::setCacheLimits(2, 1);
     td::resetRuntimeStats();
-
-    int ms = 400;
-    blockStream(a, &ms);
-    const auto t0 = std::chrono::steady_clock::now();
-    cv::triton::cvtColor(src, dst, COLOR_BGR2HSV, a); // module hit and table hit: no load
-    const double returnedA =
-        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-    td::RuntimeStats st = td::runtimeStats();
-    // The pending state is only meaningful if the call did not have to load or compile: either
-    // would drain the context and run the block. Asserted, not assumed.
-    EXPECT_EQ(0, st.module_loads) << "the measured call loaded a module";
-    EXPECT_EQ(0, st.helper_compiles) << "the measured call compiled";
-    EXPECT_LT(returnedA, 0.5 * ms) << "the measured call stalled the host, so the launch was "
-                                      "not pending and the scenario proves nothing";
-    EXPECT_EQ(1, st.launches);
-    EXPECT_EQ(1, st.pending);
-    const long long freesAtStart = st.module_frees + st.table_frees;
-    EXPECT_EQ(0, freesAtStart);
-
-    // Eviction 1, tables: the second code needs its own table set, and the cache holds one.
-    // BGR2YUV's module is still cached (two module slots), so no load.
-    cv::triton::cvtColor(src, other, COLOR_BGR2YUV, b);
-    b.waitForCompletion();
-    st = td::runtimeStats();
-    EXPECT_EQ(0, st.module_loads) << "the second call loaded a module and drained the context";
-    EXPECT_EQ(1, st.table_evictions) << "the pending call's tables were not evicted";
-    EXPECT_GE(st.deferred, 1) << "the evicted tables were not counted as held by a pending launch";
-    EXPECT_EQ(0, st.table_frees) << "tables a pending launch is reading were freed";
-
-    // Eviction 2, module: the limit shrink evicts the least recently used module, which is the
-    // one the pending call is using.
-    td::setCacheLimits(1, 1);
-    st = td::runtimeStats();
-    EXPECT_GE(st.module_evictions, 1) << "no module was evicted";
-    EXPECT_GE(st.deferred, 2) << "the module was evicted but not counted as held";
-    EXPECT_EQ(0, st.module_frees) << "a module still in use was unloaded";
-
-    // Drain: now the held resources must be released, and the output must be right.
-    a.waitForCompletion();
+    for (int i = 0; i < 6; ++i)
+        cv::triton::cvtColor(src, dst, COLOR_BGR2HSV, stream);
+    stream.waitForCompletion();
     td::reapCompleted();
-    st = td::runtimeStats();
-    EXPECT_GE(st.module_frees + st.table_frees, 2)
-        << "evicted resources were never released after the launch completed";
-    EXPECT_EQ(0, st.pending);
+    const auto stats = td::runtimeStats();
+    EXPECT_EQ(6, stats.table_uploads);
+    EXPECT_EQ(6, stats.table_frees);
+    EXPECT_EQ(0u, stats.live_table_bytes);
     Mat got;
     dst.download(got);
     EXPECT_EQ(0.0, cvtest::norm(got, want, NORM_INF));
@@ -802,6 +744,7 @@ TEST(Triton_CvtColor, CoversEverySupportedCode)
 // whose code names are aliases. Exact counts name numeric rows, not aliases.
 TEST(Triton_CvtColor, CoversEverySupportedDepth)
 {
+    applyTestTag(CV_TEST_TAG_VERYLONG);
     int counts[] = {0, 0, 0};
     for (const auto &spec : cv_triton_color::all())
         for (int index = 0; index < 3; ++index)

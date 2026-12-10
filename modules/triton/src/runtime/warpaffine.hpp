@@ -67,21 +67,16 @@ struct Normalized
     double border[4] = {0, 0, 0, 0};
     // Initial launch shape; the selected backend may replace it before building the compile key.
     int block_h = 1, block_w = 128, num_warps = 4;
-    // Whether the reference CPU computes the column term with a real FMA. cv::v_fma is only
-    // fused when the build has FMA3 (core/hal/intrin_sse.hpp uses _mm_add_ps(_mm_mul_ps(..))
-    // otherwise), and the two land on different pixels at a 0.5 tie. normalize() calibrates
-    // the actual linked CPU path per dtype/channels/useOptimized, not hardware capability.
-    bool fused = true;
 };
 
-// Source/options admission before dst allocation; no device work or reference calibration.
+// Source/options admission before dst allocation; no device work.
 cv_triton_runtime::Status validate_source(const Request &req);
 
 // Pure output-dependent admission before allocation. Dimensions are rows then columns.
-// Reuses source rules and rejects unrepresentable sampling expressions; no CPU calibration.
+// Reuses source rules and rejects unrepresentable sampling expressions.
 cv_triton_runtime::Status validate_output(const Request &req, int dst_h, int dst_w);
 
-// Validation, then a cached linked-CPU arithmetic probe (no GPU). Fills every field of out.
+// Validate the request and fill the deterministic sampling and launch plan.
 cv_triton_runtime::Status normalize(const Request &req, Normalized &out);
 
 // The closed-form 2x3 inverse cv::warpAffine uses (D = m0*m4 - m1*m3; D = D != 0 ? 1/D : 0).

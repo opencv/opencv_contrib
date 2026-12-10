@@ -6,8 +6,7 @@
 #define OPENCV_TRITON_PRECOMP_HPP
 #include "core.hpp"
 #include "opencv2/core/private.hpp"
-#include "opencv2/imgproc.hpp"   // INTER_LINEAR / INTER_NEAREST -- needed by
-// core_resize.cpp, not just the CUDA adapter.
+#include "opencv2/imgproc.hpp"   // INTER_LINEAR / INTER_NEAREST
 
 // The CUDA stream accessor includes cuda_runtime.h. Keep it out of HIP builds;
 // CUDA adapters use it to unwrap the public OpenCV stream.

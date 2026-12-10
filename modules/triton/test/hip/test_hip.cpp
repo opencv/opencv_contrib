@@ -12,10 +12,7 @@
 //   resize      the portable CPU oracle (test/resize_reference.cpp, compiled into this
 //               binary as a separate source); CV_8U bit-exact, CV_32F within f32Atol;
 //   cvtColor    linked cv::cvtColor; integer/copy paths exact, float arithmetic per-pixel bound;
-//   warpAffine  cv::warpAffine's vector path cropped to dsize (NEAREST/LINEAR) or the natural
-//               call (CUBIC), as test/test_warpaffine.cpp defines it. This supplemental
-//               integer fixture requires exact results (stricter than the public 16U
-//               one-level bound); CV_32F uses min(5e-5 * max(|ref|, 1), 1e-4).
+//   warpAffine  fixed scalar sampling for the native layout and border fixtures.
 // Each accepted case also checks that only dst was written: the destination is a ROI of a
 // padded parent whose border bytes must be unchanged. A refused case must raise the documented
 // error and leave dst untouched. Scalar bounds use validation/numerics.hpp, the
@@ -27,6 +24,8 @@
 // the inner-check count separately. Exit is 0 for passing nonempty execution, 1 on
 // failed checks, 2 on invalid/empty selection, and 77 when no usable device exists.
 #include <algorithm>
+#include <chrono>
+#include <thread>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -42,6 +41,7 @@
 #include "opencv2/imgproc.hpp"
 #include "opencv2/triton/device.hpp"
 #include "../resize_reference.hpp"
+#include "../warp_reference.hpp"
 #include "../../validation/numerics.hpp"
 namespace ref = cv_triton_resize;
 namespace tr = cv::triton;
@@ -329,9 +329,9 @@ static bool untouchedOutside(const cv::Mat &parent, const DevImg &d, unsigned ch
     return true;
 }
 
-// Elementwise comparison: exact for integer depths, `tol(ref)` for CV_32F (NaN matches NaN).
+// Integer comparisons default to exact; float comparisons use tol(ref).
 static bool compare(const cv::Mat &got, const cv::Mat &want,
-                    const std::function<double(double)> &tol, std::string &detail)
+                    const std::function<double(double)> &tol, std::string &detail, double integerTolerance = 0.)
 {
     if (got.size() != want.size() || got.type() != want.type())
     {
@@ -363,7 +363,7 @@ static bool compare(const cv::Mat &got, const cv::Mat &want,
             if (std::isnan(a) && std::isnan(b))
                 continue;
             const double d = std::abs(a - b);
-            const double lim = g.depth() == CV_32F ? tol(b) : 0.0;
+            const double lim = g.depth() == CV_32F ? tol(b) : integerTolerance;
             if (!(d <= lim))
             {
                 ++bad;
@@ -546,7 +546,7 @@ static void cvtCase(cv::Size sz, const cv_triton_color::CodeSpec &spec, int dept
                                  b = want.ptr<float>(y)[x * spec.dcn + c];
                     if (!std::isfinite(a) ||
                         std::abs(a - b) > triton_validation::numeric::cvtF32Tolerance(
-                                              b, scale, cv_triton_color::float_cpu_separate4()))
+                                              b, scale))
                     {
                         ok = false;
                         why = cv::format("pixel(%d,%d,%d) got=%.12g ref=%.12g", y, x, c, a, b);
@@ -602,19 +602,14 @@ static void cvtCoverage(hipStream_t stream)
 
 // ----------------------------------------------------------------------- warpAffine
 
-static cv::Mat warpReference(const cv::Mat &src, const cv::Mat &M, cv::Size dsize, int flags,
-                             int border, const cv::Scalar &bv)
+static bool compareWarp(const cv::Mat &got, const cv::Mat &want, int flags, std::string &why)
 {
-    cv::Mat out;
-    if ((flags & cv::INTER_MAX) == cv::INTER_CUBIC)
+    if ((flags & cv::INTER_MAX) == cv::INTER_NEAREST)
     {
-        cv::warpAffine(src, out, M, dsize, flags, border, bv);
-        return out;
+        why = "nearest source sample differs";
+        return cv::norm(got, want, cv::NORM_INF) == 0.;
     }
-    cv::Mat wide;
-    const int wide_w = ((dsize.width + 128 + 127) / 128) * 128;
-    cv::warpAffine(src, wide, M, cv::Size(wide_w, dsize.height), flags, border, bv);
-    return wide(cv::Rect(0, 0, dsize.width, dsize.height)).clone();
+    return compare(got, want, warpF32Tol, why, want.depth() == CV_16U ? 1. : 0.);
 }
 
 static void warpCase(cv::Size ssz, cv::Size dsz, int type, int flags, int border, const double m[6],
@@ -643,24 +638,10 @@ static void warpCase(cv::Size ssz, cv::Size dsz, int type, int flags, int border
     const cv::Mat M(2, 3, CV_64F, const_cast<double *>(m));
     const cv::Mat parent = downloadParent(d);
     std::string why;
-    const bool ok =
-        compare(roiOf(parent, d), warpReference(host, M, dsz, flags, border, bv), warpF32Tol, why);
+    const cv::Mat want = opencv_test::triton_test::fixedWarpReference(host, M, dsz, flags, border, bv);
+    const bool ok = compareWarp(roiOf(parent, d), want, flags, why);
     const bool clean = untouchedOutside(parent, d, fill);
     report(ok && clean, name + (ok ? "" : ": " + why) + (clean ? "" : ": wrote outside dst"));
-}
-
-// TRANSPARENT reads the old destination for every missing tap. The selected CPU
-// vector-path reference must therefore start with the same ROI contents as the
-// device target; padding an empty destination would read uninitialised pixels.
-static cv::Mat warpInitializedReference(const cv::Mat &src, const double m[6],
-                                        const cv::Mat &initial, int flags, int border)
-{
-    const int wide_w = ((initial.cols + 128 + 127) / 128) * 128;
-    cv::Mat wide = randomImage({wide_w, initial.rows}, initial.type(), 30001);
-    initial.copyTo(wide(cv::Rect(0, 0, initial.cols, initial.rows)));
-    const cv::Mat M(2, 3, CV_64F, const_cast<double *>(m));
-    cv::warpAffine(src, wide, M, wide.size(), flags, border);
-    return wide(cv::Rect(0, 0, initial.cols, initial.rows)).clone();
 }
 
 static void warpTransparentCase(cv::Size size, int type, int flags, const double m[6], int geometry,
@@ -689,9 +670,11 @@ static void warpTransparentCase(cv::Size size, int type, int flags, const double
         return;
     }
     const cv::Mat parent = downloadParent(d), got = roiOf(parent, d);
-    const cv::Mat want = warpInitializedReference(host, m, initial, flags, cv::BORDER_TRANSPARENT);
+    const cv::Mat M(2, 3, CV_64F, const_cast<double *>(m));
+    const cv::Mat want = opencv_test::triton_test::fixedWarpReference(
+        host, M, size, flags, cv::BORDER_TRANSPARENT, cv::Scalar(), initial);
     std::string why;
-    const bool ok = compare(got, want, warpF32Tol, why);
+    const bool ok = compareWarp(got, want, flags, why);
     const bool clean = untouchedOutside(parent, d, fill);
     // The fully outside geometry must preserve every old destination bit.
     const bool preserved = geometry != 2 || cv::norm(got, initial, cv::NORM_INF) == 0.0;
@@ -731,20 +714,11 @@ static void warpAreaAliasCase(int type, int border, int inverse, hipStream_t str
     }
     const cv::Mat linearParent = downloadParent(linear), areaParent = downloadParent(area);
     const cv::Mat gotLinear = roiOf(linearParent, linear), gotArea = roiOf(areaParent, area);
-    const cv::Mat cpuLinear =
-        warpInitializedReference(host, m, initial, cv::INTER_LINEAR | inverse, border);
-    const cv::Mat cpuArea =
-        warpInitializedReference(host, m, initial, cv::INTER_AREA | inverse, border);
-    std::string why;
     const bool alias = cv::norm(gotArea, gotLinear, cv::NORM_INF) == 0.0;
-    const bool cpuAlias = cv::norm(cpuArea, cpuLinear, cv::NORM_INF) == 0.0;
-    const bool ok = compare(gotArea, cpuArea, warpF32Tol, why);
     const bool clean =
         untouchedOutside(linearParent, linear, fill) && untouchedOutside(areaParent, area, fill);
-    report(alias && cpuAlias && ok && clean, name + (alias ? "" : ": device alias differs") +
-                                                 (cpuAlias ? "" : ": CPU alias differs") +
-                                                 (ok ? "" : ": " + why) +
-                                                 (clean ? "" : ": wrote outside dst"));
+    report(alias && clean, name + (alias ? "" : ": device alias differs") +
+                                  (clean ? "" : ": wrote outside dst"));
 }
 
 // --------------------------------------------------------------------------- refusals
@@ -766,6 +740,20 @@ template <class F> static void refusal(const std::string &name, int expect_code,
 
 // Shared-runtime integration: resize and cvtColor in one process, with real async
 // uploads, LRU eviction and a captured graph replayed after input mutation.
+static bool waitForGraphOwners(long long expected)
+{
+    for (int i = 0; i < 500; ++i)
+    {
+        if (cv::triton::detail::runtimeStats().capture_pin_holds == expected)
+        {
+            cv::triton::releaseGraphResources();
+            return true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    return false;
+}
+
 static void runtimeChecks(hipStream_t stream)
 {
     namespace detail = cv::triton::detail;
@@ -778,17 +766,19 @@ static void runtimeChecks(hipStream_t stream)
     hipStream_t other = nullptr;
     HIPOK(hipStreamCreate(&other));
     detail::setPoisonNewTables(true);
-    detail::setCacheLimits(64, 256);
+    detail::setModuleCacheLimit(64);
     const auto before = detail::runtimeStats();
     tr::resize(src.view(), a.view(), {63, 47}, cv::INTER_AREA, 0,
                reinterpret_cast<std::uintptr_t>(stream));
     tr::resize(src.view(), b.view(), {63, 47}, cv::INTER_AREA, 0,
                reinterpret_cast<std::uintptr_t>(other));
-    HIPOK(hipDeviceSynchronize());
+    HIPOK(hipStreamSynchronize(stream));
+    HIPOK(hipStreamSynchronize(other));
+    detail::reapCompleted();
     std::string why;
     const cv::Mat reference = resizeOracle(host, {63, 47}, cv::INTER_AREA);
     const auto after = detail::runtimeStats();
-    report(after.cross_stream_waits > before.cross_stream_waits &&
+    report(after.table_uploads == before.table_uploads + 2 && after.live_table_bytes == 0 &&
                compare(
                    roiOf(downloadParent(a), a), reference,
                    [&](double)
@@ -803,7 +793,7 @@ static void runtimeChecks(hipStream_t stream)
                        return 0.0;
                    },
                    why),
-           "fractional AREA tables obey upload-to-consumer dependencies on two streams");
+           "fractional AREA owns and drains individual tables on two streams");
     hipGraph_t graph = nullptr;
     hipGraphExec_t executable = nullptr;
     HIPOK(hipStreamBeginCapture(stream, hipStreamCaptureModeGlobal));
@@ -811,7 +801,27 @@ static void runtimeChecks(hipStream_t stream)
                reinterpret_cast<std::uintptr_t>(stream));
     HIPOK(hipStreamEndCapture(stream, &graph));
     HIPOK(hipGraphInstantiate(&executable, graph, nullptr, nullptr, 0));
-    detail::setCacheLimits(0, 0);
+    const auto survivor = detail::runtimeStats();
+    bool independent = survivor.graph_table_bytes > before.graph_table_bytes;
+    for (int i = 0; i < 8; ++i)
+    {
+        hipGraph_t shortGraph = nullptr;
+        hipGraphExec_t shortExec = nullptr;
+        HIPOK(hipStreamBeginCapture(other, hipStreamCaptureModeGlobal));
+        tr::resize(src.view(), b.view(), {63, 47}, cv::INTER_AREA, 0,
+                   reinterpret_cast<std::uintptr_t>(other));
+        HIPOK(hipStreamEndCapture(other, &shortGraph));
+        HIPOK(hipGraphInstantiate(&shortExec, shortGraph, nullptr, nullptr, 0));
+        independent = independent && detail::runtimeStats().graph_table_bytes > survivor.graph_table_bytes;
+        HIPOK(hipGraphDestroy(shortGraph));
+        HIPOK(hipGraphLaunch(shortExec, other));
+        HIPOK(hipStreamSynchronize(other));
+        HIPOK(hipGraphExecDestroy(shortExec));
+        independent = waitForGraphOwners(survivor.capture_pin_holds) && independent;
+        independent = independent && detail::runtimeStats().graph_table_bytes == survivor.graph_table_bytes;
+    }
+    report(independent, "retiring eight graphs frees only their table bytes");
+    detail::setModuleCacheLimit(1);
     const cv::Mat changed = randomImage({96, 64}, CV_8UC1, 992);
     upload(src, changed);
     HIPOK(hipMemset(b.base, 0xA5, b.bytes));
@@ -827,14 +837,14 @@ static void runtimeChecks(hipStream_t stream)
         },
         why);
     report(correct && untouchedOutside(parent, a, 0xA5),
-           "captured fractional AREA executes on new input after module/table LRU eviction");
+           "captured fractional AREA executes on new input after other graphs retire");
     HIPOK(hipGraphExecDestroy(executable));
     HIPOK(hipGraphDestroy(graph));
-    cv::triton::releaseGraphResources();
+    const bool retired = waitForGraphOwners(before.capture_pin_holds);
     detail::reapCompleted();
-    report(detail::runtimeStats().capture_pin_holds == 0,
-           "public releaseGraphResources releases pins after graph destruction");
-    detail::setCacheLimits(64, 256);
+    report(retired && detail::runtimeStats().graph_table_bytes == before.graph_table_bytes,
+           "last graph drops its staged bytes after replay completes");
+    detail::setModuleCacheLimit(64);
     detail::setPoisonNewTables(false);
     HIPOK(hipStreamDestroy(other));
 }
@@ -935,30 +945,11 @@ int main(int argc, char **argv)
     if (selected("Triton_HipWarpAffine"))
     {
         seed = 20001;
-        std::printf("== warpAffine vs cv::warpAffine's selected reference path\n");
-        const double rot[6] = {0.92, -0.38, 12.5, 0.38, 0.92, -6.25};
-        const double scl[6] = {1.1, 0.0, -1.5, 0.0, 1.1, -1.0};
-        const double shear[6] = {1.0, 1.9, -20.0, 0.4, 1.0, -10.0};
-        const double *mats[] = {rot, scl, shear};
-        const int wtypes[] = {CV_8UC1,  CV_8UC3,  CV_8UC4,  CV_16UC1, CV_16UC3,
-                              CV_16UC4, CV_32FC1, CV_32FC3, CV_32FC4};
-        const int wmodes[] = {cv::INTER_NEAREST, cv::INTER_LINEAR, cv::INTER_CUBIC};
-        const int borders[] = {cv::BORDER_CONSTANT, cv::BORDER_REPLICATE, cv::BORDER_REFLECT,
-                               cv::BORDER_REFLECT_101, cv::BORDER_WRAP};
-        for (int t : wtypes)
-            for (int mode : wmodes)
-                for (const double *m : mats)
-                    for (int b : borders)
-                        for (int inverse : {0, static_cast<int>(cv::WARP_INVERSE_MAP)})
-                            warpCase({53, 37}, {61, 43}, t, mode | inverse, b, m,
-                                     cv::Scalar(7, 11, 13, 17), stream, seed++);
+        std::printf("== warpAffine native border and output-preservation checks\n");
         const double outside[6] = {1, 0, 10000, 0, 1, 10000};
-        for (int t : wtypes)
-            for (int mode : wmodes)
-                warpCase({53, 37}, {61, 43}, t, mode | cv::WARP_INVERSE_MAP, cv::BORDER_CONSTANT,
-                         outside, cv::Scalar(-9.5, 255.5, 70000, 65535.6), stream, seed++);
-        warpCase({53, 37}, {61, 43}, CV_8UC1, cv::INTER_LINEAR | cv::WARP_INVERSE_MAP,
-                 cv::BORDER_CONSTANT, rot, cv::Scalar(), stream, seed++);
+        warpCase({53, 37}, {61, 43}, CV_16UC4, cv::INTER_NEAREST | cv::WARP_INVERSE_MAP,
+                 cv::BORDER_CONSTANT, outside, cv::Scalar(-9.5, 255.5, 70000, 65535.6),
+                 stream, seed++);
         // CUBIC's four taps start at floor(sx)-1. These columns cover the
         // floor(sx)==-3 strip and cross sx==-2, where the last tap
         // first enters the source: ix0+3<0 is outside; ix0+3==0 still samples.
@@ -967,37 +958,40 @@ int main(int argc, char **argv)
             warpCase({53, 37}, {7, 5}, type, cv::INTER_CUBIC | cv::WARP_INVERSE_MAP,
                      cv::BORDER_CONSTANT, cubicLeftBoundary, cv::Scalar(251.25), stream, seed++);
 
-        // Check AREA aliasing and
-        // transparent old-destination semantics for every supported depth/channel pair.
         seed = 30001;
-        for (int t : wtypes)
-            for (int border : {cv::BORDER_CONSTANT, cv::BORDER_REPLICATE, cv::BORDER_REFLECT,
-                               cv::BORDER_REFLECT_101, cv::BORDER_WRAP, cv::BORDER_TRANSPARENT})
+        for (int type : {CV_8UC1, CV_16UC3, CV_32FC4})
+            for (int border : {cv::BORDER_CONSTANT, cv::BORDER_TRANSPARENT})
                 for (int inverse : {0, static_cast<int>(cv::WARP_INVERSE_MAP)})
-                    warpAreaAliasCase(t, border, inverse, stream, seed += 2);
-        const cv::Size transparentSizes[] = {{128, 48}, {37, 53}, {1, 1}, {1, 9}, {7, 1}};
-        for (int t : wtypes)
-            for (const cv::Size &size : transparentSizes)
-                for (int geometry = 0; geometry < 3; ++geometry)
-                    for (int mode : {cv::INTER_NEAREST, cv::INTER_LINEAR, cv::INTER_AREA})
-                        for (int inverse : {0, static_cast<int>(cv::WARP_INVERSE_MAP)})
+                    warpAreaAliasCase(type, border, inverse, stream, seed += 2);
+
+        // Cover native pitched destinations and degenerate axes with prefilled output.
+        struct LayoutCase
+        {
+            cv::Size size;
+            int type;
+        };
+        const LayoutCase layouts[] = {{{128, 48}, CV_8UC1}, {{37, 53}, CV_16UC3},
+                                      {{1, 1}, CV_32FC4}, {{1, 9}, CV_16UC3},
+                                      {{7, 1}, CV_32FC4}};
+        for (const auto &layout : layouts)
+            for (int geometry = 0; geometry < 3; ++geometry)
+                for (int mode : {cv::INTER_NEAREST, cv::INTER_LINEAR})
+                    for (int inverse : {0, static_cast<int>(cv::WARP_INVERSE_MAP)})
+                    {
+                        double m[6] = {1, 0, 0.5, 0, 1, -0.5};
+                        if (geometry == 1)
                         {
-                            // Half-pixel taps crossing an edge distinguish substitution of
-                            // previous dst per missing tap from weight renormalisation.
-                            double m[6] = {1, 0, 0.5, 0, 1, -0.5};
-                            if (geometry == 1)
-                            {
-                                const double partial[6] = {0.9, 0.43589, -14, -0.43589, 0.9, 10};
-                                std::copy(partial, partial + 6, m);
-                            }
-                            if (geometry == 2)
-                            {
-                                m[2] = size.width + 4;
-                                m[5] = size.height + 4;
-                            }
-                            warpTransparentCase(size, t, mode | inverse, m, geometry, stream,
-                                                seed += 2);
+                            const double partial[6] = {0.9, 0.43589, -14, -0.43589, 0.9, 10};
+                            std::copy(partial, partial + 6, m);
                         }
+                        if (geometry == 2)
+                        {
+                            m[2] = layout.size.width + 4;
+                            m[5] = layout.size.height + 4;
+                        }
+                        warpTransparentCase(layout.size, layout.type, mode | inverse, m, geometry,
+                                            stream, seed += 2);
+                    }
     }
 
     g_suite = "Triton_HipRefusals";

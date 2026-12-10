@@ -38,7 +38,7 @@ static void cvtRuntimeChecks(hipStream_t stream)
                 (void)hipGraphDestroy(graph);
             cv::triton::releaseGraphResources();
             detail::reapCompleted();
-            detail::setCacheLimits(64, 256);
+            detail::setModuleCacheLimit(64);
             detail::setPoisonNewTables(false);
             (void)hipStreamDestroy(other);
         }
@@ -61,13 +61,6 @@ static void cvtRuntimeChecks(hipStream_t stream)
     detail::setPoisonNewTables(true);
     for (int code : {cv::COLOR_BGR2HSV, cv::COLOR_BGR2Lab, cv::COLOR_BGR2Luv})
     {
-        // The runtime clamps a zero limit to one; replace that last table
-        // with an unrelated resize plan before requesting a fresh color family.
-        detail::setCacheLimits(1, 1);
-        tr::resize(sourceB.view(), scratch.view(), {31, 23}, cv::INTER_NEAREST, 0,
-                   reinterpret_cast<std::uintptr_t>(stream));
-        HIPOK(hipStreamSynchronize(stream));
-        detail::setCacheLimits(64, 256);
         const auto before = detail::runtimeStats();
         tr::cvtColor(sourceA.view(), outputA.view(), code, 0,
                      reinterpret_cast<std::uintptr_t>(stream));
@@ -75,17 +68,16 @@ static void cvtRuntimeChecks(hipStream_t stream)
                      reinterpret_cast<std::uintptr_t>(other));
         HIPOK(hipStreamSynchronize(stream));
         HIPOK(hipStreamSynchronize(other));
+        detail::reapCompleted();
         const auto after = detail::runtimeStats();
         report(
-            after.table_uploads > before.table_uploads &&
-                after.cross_stream_waits > before.cross_stream_waits &&
+            after.table_uploads == before.table_uploads + 2 && after.live_table_bytes == 0 &&
                 outputMatches(outputA, hostA, code) && outputMatches(outputB, hostB, code),
             cv::format("cvtColor code=%d poisoned tables: two streams exact and ROI guards intact",
                        code));
     }
 
-    // Warm both complete table closures on the capture stream. In particular,
-    // Luv forward owns the large 33^3 LUT as well as its small family tables.
+    // Warm the two executable modules before capture.
     tr::cvtColor(sourceA.view(), outputA.view(), cv::COLOR_BGR2Luv, 0,
                  reinterpret_cast<std::uintptr_t>(stream));
     tr::cvtColor(sourceA.view(), outputB.view(), cv::COLOR_BGR2HSV, 0,
@@ -104,7 +96,7 @@ static void cvtRuntimeChecks(hipStream_t stream)
     // A zero cache limit is clamped to one entry by the runtime. Force a
     // different resize module/table through that last slot too, so BOTH
     // captured conversions are genuinely evicted rather than merely shrunk.
-    detail::setCacheLimits(1, 1);
+    detail::setModuleCacheLimit(1);
     tr::resize(sourceB.view(), scratch.view(), {31, 23}, cv::INTER_NEAREST, 0,
                reinterpret_cast<std::uintptr_t>(stream));
     HIPOK(hipStreamSynchronize(stream));
@@ -113,7 +105,8 @@ static void cvtRuntimeChecks(hipStream_t stream)
         captured.capture_launches >= beforeCapture.capture_launches + 2 &&
             captured.capture_pin_holds > beforeCapture.capture_pin_holds &&
             evicted.module_evictions >= captured.module_evictions + 2 &&
-            evicted.table_evictions >= captured.table_evictions + 3,
+            evicted.graph_table_bytes == captured.graph_table_bytes &&
+            captured.graph_table_bytes > beforeCapture.graph_table_bytes,
         "cvtColor captured Luv/HSV modules and table closures pinned through actual LRU eviction");
 
     const cv::Mat changed = randomImage(size, CV_8UC3, 70103);
@@ -124,18 +117,18 @@ static void cvtRuntimeChecks(hipStream_t stream)
     HIPOK(hipStreamSynchronize(stream));
     report(
         outputMatches(outputA, changed, cv::COLOR_BGR2Luv),
-        "captured BGR2Luv replays changed input exactly after LUT/module eviction, ROI guards intact");
+        "captured BGR2Luv replays changed input exactly after module eviction, ROI guards intact");
     report(
         outputMatches(outputB, changed, cv::COLOR_BGR2HSV),
-        "captured BGR2HSV replays changed input exactly after table/module eviction, independent dst guards intact");
+        "captured BGR2HSV replays changed input exactly after module eviction, independent dst guards intact");
 
     HIPOK(hipGraphExecDestroy(restore.executable));
     restore.executable = nullptr;
     HIPOK(hipGraphDestroy(restore.graph));
     restore.graph = nullptr;
-    cv::triton::releaseGraphResources();
+    const bool retired = waitForGraphOwners(beforeCapture.capture_pin_holds);
     detail::reapCompleted();
-    report(detail::runtimeStats().capture_pin_holds == 0,
-           "public releaseGraphResources drops all cvtColor pins after graph destruction");
+    report(retired && detail::runtimeStats().graph_table_bytes == beforeCapture.graph_table_bytes,
+           "cvtColor graph table staging released after graph destruction");
 }
 #endif // OPENCV_TRITON_TEST_HIP_CVT_RUNTIME_HPP

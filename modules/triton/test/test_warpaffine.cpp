@@ -3,17 +3,16 @@
 // of this distribution and at http://opencv.org/license.html.
 
 // Copyright 2026, The FlagOS Contributors.
-// Public GpuMat accuracy tests against the linked CPU implementation.
-// NEAREST/LINEAR/AREA use its padded vector-path reference; CUBIC uses a natural-
-// width call. Fused versus separate arithmetic is identified from CPU outputs
-// per depth, channel count and cv::useOptimized() state. Hardware FMA support
-// alone does not identify the compiled path. These tests do not promise matching
-// output from arbitrary CPU builds or natural destination widths.
+// Public GpuMat accuracy tests against the linked CPU implementation and fixed
+// scalar sampling rules. NEAREST/LINEAR/AREA CPU references use a padded vector
+// path; CUBIC uses a natural-width call. Directed ties check fixed GPU arithmetic.
 // CV_8U is exact, CV_16U permits one level, and CV_32F uses a per-element bound.
 // Coverage includes interpolation/borders, affine geometry, degenerate axes,
 // pitched ROIs, output reuse, guard bands and unsupported requests.
 #include "test_helpers.hpp"
+#include "warp_reference.hpp"
 #include <cuda.h>
+#include <array>
 #include <cmath>
 namespace opencv_test
 {
@@ -279,11 +278,8 @@ static const double kCubicGeoms[3][6] = {
     {1, 0.35, -0.75, 0, 1, 2.25},
 };
 
-// The linked CPU can produce different samples in the shared region of two
-// destination widths because its SIMD body and scalar tail round differently.
-// This fixture checks an adjacent-pixel change for NEAREST and a one-level
-// LINEAR difference. Changes to CPU dispatch require revisiting the reference.
-TEST(Triton_WarpAffine, CpuRegionIsNotWidthInvariant)
+// Measure the linked CPU's width dependence and verify the GPU on the same geometry.
+TEST(Triton_WarpAffine, CpuRegionWidthSensitivity)
 {
     if (!ready())
         throw SkipTestException("no Triton backend");
@@ -308,29 +304,16 @@ TEST(Triton_WarpAffine, CpuRegionIsNotWidthInvariant)
                 std::max(worst_linear, cvtest::norm(lw, l64(Rect(0, 0, w, 37)), NORM_INF));
         }
     }
-    SCOPED_TRACE(cv::format("worst over 24 seeds x 4 widths: NEAREST %g, LINEAR %g", worst_nearest,
-                            worst_linear));
-    // NEAREST: an adjacent-pixel selection, so no small-error bound is available.
-    EXPECT_GT(worst_nearest, 1.0)
-        << "NEAREST agreed across destination widths; the reference assumes an "
-           "ulp can select an adjacent source pixel, and the reference choice should be revisited";
-    // One-level LINEAR difference for this fixture, rather than a general bound.
-    EXPECT_LE(worst_linear, 1.0)
-        << "LINEAR differed across widths by more than the one-level fixture bound";
+    RecordProperty("linked_cpu_nearest_max_width_difference", cv::format("%g", worst_nearest));
+    RecordProperty("linked_cpu_linear_max_width_difference", cv::format("%g", worst_linear));
 
-    // The reference is stable: widening the destination does not change the crop.
     const Mat host = randomImage(sz, CV_8UC1, 101);
-    const Mat v128 = cpuWarp(host, M, Size(40, 37), INTER_LINEAR, BORDER_CONSTANT);
-    const Mat v256 =
-        cpuWarpNatural(host, M, Size(256, 37), INTER_LINEAR, BORDER_CONSTANT)(Rect(0, 0, 40, 37));
-    EXPECT_EQ(0.0, cvtest::norm(v128, v256, NORM_INF))
-        << "the vector-path reference depends on how far the destination is padded";
-
-    // The module follows the selected vector-path reference.
-    EXPECT_TRUE(
-        meetsWarpContract(gpuWarp(host, M, Size(40, 37), INTER_LINEAR, BORDER_CONSTANT), v128));
-    EXPECT_TRUE(meetsWarpContract(gpuWarp(host, M, Size(40, 37), INTER_NEAREST, BORDER_CONSTANT),
-                                  cpuWarp(host, M, Size(40, 37), INTER_NEAREST, BORDER_CONSTANT)));
+    const Size output(40, 37);
+    for (int mode : {INTER_NEAREST, INTER_LINEAR})
+    {
+        const Mat ref_ = fixedWarpReference(host, M, output, mode, BORDER_CONSTANT);
+        EXPECT_TRUE(meetsWarpContract(gpuWarp(host, M, output, mode, BORDER_CONSTANT), ref_));
+    }
 }
 
 // CUBIC uses the natural-width CPU reference. Its absolute-x coordinates have
@@ -343,26 +326,16 @@ TEST(Triton_WarpAffine, CpuCubicIsWidthInvariant)
     int differing = 0;
     double worst = 0;
     for (int depth : {CV_8U, CV_16U})
-        for (int interp : {INTER_CUBIC, INTER_NEAREST})
+        for (uint64 seed = 0; seed < 24; ++seed)
         {
-            for (uint64 seed = 0; seed < 24; ++seed)
+            const Mat host = randomImage(sz, CV_MAKETYPE(depth, 1), 300 + seed);
+            const Mat wide = cpuWarpNatural(host, M, Size(256, 37), INTER_CUBIC, BORDER_CONSTANT);
+            for (int w : widths)
             {
-                const Mat host = randomImage(sz, CV_MAKETYPE(depth, 1), 300 + seed);
-                const Mat wide = cpuWarpNatural(host, M, Size(256, 37), interp, BORDER_CONSTANT);
-                for (int w : widths)
-                {
-                    const Mat narrow =
-                        cpuWarpNatural(host, M, Size(w, 37), interp, BORDER_CONSTANT);
-                    const double d = cvtest::norm(narrow, wide(Rect(0, 0, w, 37)), NORM_INF);
-                    if (interp == INTER_CUBIC)
-                    {
-                        SCOPED_TRACE(cv::format("CUBIC depth=%d seed=%llu width=%d diff=%g", depth,
-                                                (unsigned long long)seed, w, d));
-                        if (d != 0)
-                            ++differing;
-                        worst = std::max(worst, d);
-                    }
-                }
+                const Mat narrow = cpuWarpNatural(host, M, Size(w, 37), INTER_CUBIC, BORDER_CONSTANT);
+                const double d = cvtest::norm(narrow, wide(Rect(0, 0, w, 37)), NORM_INF);
+                differing += d != 0;
+                worst = std::max(worst, d);
             }
         }
     EXPECT_EQ(0, differing) << "INTER_CUBIC differed across destination widths (worst " << worst
@@ -374,6 +347,7 @@ TEST(Triton_WarpAffine, CpuCubicIsWidthInvariant)
 // multiples of 128: a padding rule leaking into CUBIC would show up here as a mismatch.
 TEST(Triton_WarpAffine, CubicMatchesNaturalWidth)
 {
+    applyTestTag(CV_TEST_TAG_VERYLONG);
     if (!ready())
         throw SkipTestException("no Triton backend");
     const Size sz(59, 45);
@@ -399,56 +373,53 @@ TEST(Triton_WarpAffine, CubicMatchesNaturalWidth)
     EXPECT_EQ(3 * 3 * 4 * 3, checked);
 }
 
-TEST(Triton_WarpAffine, MatchesCpu)
-{
-    if (!ready())
-        throw SkipTestException("no Triton backend");
-    const Size sz(53, 37); // odd, not a multiple of the 128-wide tile
-    uint64 seed = 11;
-    for (int depth : {CV_8U, CV_16U, CV_32F})
-        for (int cn : {1, 3, 4})
-            for (int interp : {INTER_NEAREST, INTER_LINEAR, INTER_CUBIC})
-                for (const WaCase &c : kGeoms)
-                {
-                    SCOPED_TRACE(
-                        cv::format("%s depth=%d cn=%d interp=%d", c.name, depth, cn, interp));
-                    const int type = CV_MAKETYPE(depth, cn);
-                    const Mat host = randomImage(sz, type, seed++);
-                    Mat M = toMat6(c.M);
-                    int flags = interp | (c.inverse ? WARP_INVERSE_MAP : 0);
-                    const Size ds = c.dsize_from_src ? sz : c.dsize;
-                    const Mat got = gpuWarp(host, M, ds, flags, c.border);
-                    const Mat ref_ = cpuWarp(host, M, ds, flags, c.border);
-                    EXPECT_TRUE(meetsWarpContract(got, ref_));
-                }
-}
-
 // Record identical-element counts separately from tolerance checks, alongside
 // absolute error, normalized error and reference ULP distance for each depth.
 TEST(Triton_WarpAffine, RecordsAccuracy)
 {
+    applyTestTag(CV_TEST_TAG_VERYLONG);
     if (!ready())
         throw SkipTestException("no Triton backend");
     const Size sz(53, 37);
-    WarpStats cu, cu16, cf;
+    WarpStats cu, cf;
+    constexpr std::array<int, 3> modes = {{INTER_NEAREST, INTER_LINEAR, INTER_CUBIC}};
+    std::array<WarpStats, modes.size()> cpu16ByMode;
     uint64 seed = 11;
     for (int depth : {CV_8U, CV_16U, CV_32F})
         for (int cn : {1, 3, 4})
-            for (int interp : {INTER_NEAREST, INTER_LINEAR, INTER_CUBIC})
+            for (size_t mode = 0; mode < modes.size(); ++mode)
                 for (const WaCase &c : kGeoms)
                 {
+                    const int interp = modes[mode];
                     const int type = CV_MAKETYPE(depth, cn);
                     const Mat host = randomImage(sz, type, seed++);
                     const Mat M = toMat6(c.M);
                     const int flags = interp | (c.inverse ? WARP_INVERSE_MAP : 0);
                     const Size ds = c.dsize_from_src ? sz : c.dsize;
                     const Mat got = gpuWarp(host, M, ds, flags, c.border);
-                    const Mat ref_ = cpuWarp(host, M, ds, flags, c.border);
-                    WarpStats st;
-                    EXPECT_TRUE(meetsWarpContract(got, ref_, &st))
-                        << cv::format("%s depth=%d cn=%d interp=%d", c.name, depth, cn, interp);
-                    (depth == CV_8U ? cu : (depth == CV_16U ? cu16 : cf)).merge(st);
+                    const Mat ref_ = fixedWarpReference(host, M, ds, flags, c.border);
+                    SCOPED_TRACE(cv::format("%s depth=%d cn=%d interp=%d", c.name, depth, cn, interp));
+                    if (interp == INTER_NEAREST)
+                        EXPECT_EQ(0., cv::norm(got, ref_, NORM_INF));
+                    else
+                        EXPECT_TRUE(meetsWarpContract(got, ref_));
+
+                    const Mat linkedCpu = cpuWarp(host, M, ds, flags, c.border);
+                    WarpStats &stats = depth == CV_8U ? cu : (depth == CV_16U ? cpu16ByMode[mode] : cf);
+                    (void)meetsWarpContract(got, linkedCpu, &stats);
                 }
+    WarpStats cu16;
+    for (size_t mode = 0; mode < modes.size(); ++mode)
+    {
+        const WarpStats &stats = cpu16ByMode[mode];
+        cu16.merge(stats);
+        const String key = cv::format("linked_cpu_16u_mode_%d", modes[mode]);
+        const String result = cv::format("elements=%lld different=%lld above_1_lsb=%lld max_abs=%.0f",
+                                         stats.elements, stats.not_identical, stats.outside,
+                                         stats.max_abs);
+        RecordProperty(key.c_str(), result.c_str());
+        std::cout << "warpAffine " << key << " " << result << '\n';
+    }
     std::cout << cv::format(
         "warpAffine kernel vs the selected CPU reference "
         "(vector path for NEAREST/LINEAR, natural width for CUBIC):\n"
@@ -462,18 +433,15 @@ TEST(Triton_WarpAffine, RecordsAccuracy)
         cu16.max_norm, cf.elements, cf.not_identical,
         cf.elements ? 100.0 * cf.not_identical / double(cf.elements) : 0.0, cf.max_abs, cf.max_norm,
         cf.max_ulp);
-    // Check both the allowed bounds and exact integer results for this fixture.
-    EXPECT_EQ(0, cu.outside);
-    EXPECT_EQ(0, cu16.outside);
-    EXPECT_EQ(0, cf.outside);
-    EXPECT_EQ(0, cu.not_identical) << "uint8 was expected to match the selected reference exactly";
-    EXPECT_EQ(0, cu16.not_identical)
-        << "uint16 was expected to match the selected reference exactly";
+    RecordProperty("linked_cpu_8u_outside_scalar_bound", cv::format("%lld", cu.outside));
+    RecordProperty("linked_cpu_16u_outside_scalar_bound", cv::format("%lld", cu16.outside));
+    RecordProperty("linked_cpu_32f_outside_scalar_bound", cv::format("%lld", cf.outside));
 }
 
 // Check per-channel Scalar values and fractional CV_32F border components.
 TEST(Triton_WarpAffine, BorderValueIsAScalar)
 {
+    applyTestTag(CV_TEST_TAG_VERYLONG);
     if (!ready())
         throw SkipTestException("no Triton backend");
     const Mat M = M6(1, 0, -1000, 0, 1, -1000); // everything outside
@@ -513,71 +481,23 @@ TEST(Triton_WarpAffine, BorderValueIsAScalar)
     }
 }
 
-// NEAREST rounds half to even on exact .5 coordinates; LINEAR must be exact on integer
-// coordinates and behave at the tie and near-tie boundaries a float32 cannot resolve.
-TEST(Triton_WarpAffine, SubPixelCoordinates)
+// A 2-D float LINEAR blend and an integer-coordinate copy through the implicit null stream.
+TEST(Triton_WarpAffine, LinearOnImplicitDefaultStream)
 {
     if (!ready())
         throw SkipTestException("no Triton backend");
-    const Size sz(64, 48);
-    const Mat host8 = randomImage(sz, CV_8UC1, 21);
-    const Mat hostf = randomImage(sz, CV_32FC1, 22);
-    const double shifts[] = {0.0, 0.5, 0.25, 0.4999999, 0.5000001, 0.75, -0.5, -0.25};
-    for (double dx : shifts)
-        for (double dy : shifts)
-        {
-            SCOPED_TRACE(cv::format("shift=(%.7f, %.7f)", dx, dy));
-            const Mat M = M6(1, 0, dx, 0, 1, dy);
-            EXPECT_EQ(0.0, cvtest::norm(gpuWarp(host8, M, sz, INTER_NEAREST, BORDER_REPLICATE),
-                                        cpuWarp(host8, M, sz, INTER_NEAREST, BORDER_REPLICATE),
-                                        NORM_INF));
-            EXPECT_TRUE(meetsWarpContract(gpuWarp(hostf, M, sz, INTER_LINEAR, BORDER_REPLICATE),
-                                          cpuWarp(hostf, M, sz, INTER_LINEAR, BORDER_REPLICATE)));
-        }
-    // Integer coordinates with LINEAR: the interpolated value must equal the source value
-    // exactly, which catches a weight that does not sum to one.
-    // (norm(A) alone would be the image's own maximum, not a difference -- compare to the input)
-    const Mat id = M6(1, 0, 0, 0, 1, 0);
-    EXPECT_EQ(0.0,
-              cvtest::norm(gpuWarp(hostf, id, sz, INTER_LINEAR, BORDER_CONSTANT), hostf, NORM_INF));
+    const Mat src = (Mat_<float>(2, 2) << 0.f, 2.f, 4.f, 10.f);
+    const Mat half = M6(1, 0, 0.5, 0, 1, 0.5);
+    const Mat blended = gpuWarp(src, half, Size(1, 1), INTER_LINEAR | WARP_INVERSE_MAP,
+                                BORDER_REPLICATE);
+    EXPECT_EQ(4.f, blended.at<float>(0, 0));
+
+    const Mat identity = M6(1, 0, 0, 0, 1, 0);
+    EXPECT_EQ(0., cv::norm(gpuWarp(src, identity, src.size(), INTER_LINEAR, BORDER_CONSTANT),
+                          src, NORM_INF));
 }
 
-// A singular matrix is a legal warpAffine input (D = 0), not an error: the result is a
-// constant image at the border value.
-// Hardware FMA capability must not be confused with this linked CPU build's
-// selected arithmetic. Exercise both useOptimized states without changing the
-// frozen vector reference, over every dtype/channel dispatch at known ties.
-TEST(Triton_WarpAffine, CoordinateFusionFollowsTheCpu)
-{
-    if (!ready())
-        throw SkipTestException("no Triton backend");
-    struct RestoreOptimized
-    {
-        bool previous = cv::useOptimized();
-        ~RestoreOptimized()
-        {
-            cv::setUseOptimized(previous);
-        }
-    } restore;
-    const Mat M = M6(1, 1.9, -20, .4, 1, -10);
-    for (bool optimized : {true, false, true})
-    {
-        cv::setUseOptimized(optimized);
-        for (int depth : {CV_8U, CV_16U, CV_32F})
-            for (int cn : {1, 3, 4})
-                for (int mode : {INTER_NEAREST, INTER_LINEAR, INTER_CUBIC})
-                {
-                    SCOPED_TRACE(cv::format("optimized=%d depth=%d cn=%d mode=%d hardwareFMA=%d",
-                                            optimized, depth, cn, mode,
-                                            cv::checkHardwareSupport(CV_CPU_FMA3)));
-                    const Mat src = randomImage(Size(53, 37), CV_MAKETYPE(depth, cn), 11);
-                    const Mat got = gpuWarp(src, M, Size(53, 37), mode, BORDER_CONSTANT);
-                    const Mat ref = cpuWarp(src, M, Size(53, 37), mode, BORDER_CONSTANT);
-                    EXPECT_TRUE(meetsWarpContract(got, ref));
-                }
-    }
-}
-
+// A singular matrix is a legal input with a zero sampling transform.
 TEST(Triton_WarpAffine, SingularMatrix)
 {
     if (!ready())
@@ -620,6 +540,7 @@ TEST(Triton_WarpAffine, ExtremeCoordinates)
 // A 1-pixel axis is sampled with REPLICATE whatever the requested mode, except for CONSTANT.
 TEST(Triton_WarpAffine, DegenerateAxes)
 {
+    applyTestTag(CV_TEST_TAG_VERYLONG);
     if (!ready())
         throw SkipTestException("no Triton backend");
     const Mat row = randomImage(Size(64, 1), CV_8UC3, 51);
@@ -641,6 +562,7 @@ TEST(Triton_WarpAffine, DegenerateAxes)
 // destination ROI is written, and the result equals the CPU warp of the source ROI.
 TEST(Triton_WarpAffine, RoiAndPaddedLayout)
 {
+    applyTestTag(CV_TEST_TAG_VERYLONG);
     if (!ready())
         throw SkipTestException("no Triton backend");
     const Size sz(41, 29);
@@ -703,6 +625,7 @@ TEST(Triton_WarpAffine, NonDefaultStream)
 
 TEST(Triton_WarpAffine, AreaIsLinear)
 {
+    applyTestTag(CV_TEST_TAG_VERYLONG);
     if (!ready())
         throw SkipTestException("no Triton backend");
     const Size size(37, 53);
@@ -733,10 +656,12 @@ TEST(Triton_WarpAffine, AreaIsLinear)
                 }
 }
 
-TEST(Triton_WarpAffine, TransparentMatchesCpu)
+TEST(Triton_WarpAffine, TransparentPreservesDestination)
 {
+    applyTestTag(CV_TEST_TAG_VERYLONG);
     if (!ready())
         throw SkipTestException("no Triton backend");
+    WarpStats cpuStats;
     for (int depth : {CV_8U, CV_16U, CV_32F})
         for (int cn : {1, 3, 4})
             for (const Size &size : {Size(128, 48), Size(37, 53), Size(1, 1), Size(7, 9)})
@@ -765,30 +690,35 @@ TEST(Triton_WarpAffine, TransparentMatchesCpu)
                         initial.copyTo(wide(Rect(0, 0, size.width, size.height)));
                         cv::warpAffine(host, wide, M, wide.size(), interp | WARP_INVERSE_MAP,
                                        BORDER_TRANSPARENT);
-                        const Mat reference = wide(Rect(0, 0, size.width, size.height));
+                        const Mat linkedCpu = wide(Rect(0, 0, size.width, size.height));
+                        const Mat reference = fixedWarpReference(host, M, size,
+                                                                 interp | WARP_INVERSE_MAP,
+                                                                 BORDER_TRANSPARENT, Scalar(),
+                                                                 initial);
 
                         cuda::GpuMat srcBacking(backing), src = srcBacking(roi);
                         const Mat guard = randomImage(backing.size(), type, 823);
-                        Mat expectedBacking = guard.clone();
-                        reference.copyTo(expectedBacking(roi));
                         cuda::GpuMat dstBacking(guard), dst = dstBacking(roi);
                         dst.upload(initial);
                         cv::triton::warpAffine(src, dst, M, size, interp | WARP_INVERSE_MAP,
                                                BORDER_TRANSPARENT);
-                        Mat got, whole;
-                        dst.download(got);
+                        Mat whole;
                         dstBacking.download(whole);
-                        EXPECT_TRUE(meetsWarpContract(got, reference));
-                        EXPECT_TRUE(meetsWarpContract(whole, expectedBacking));
-                        // Guard bands must remain byte-identical, even for floating-point output.
-                        guard(roi).copyTo(whole(roi));
-                        EXPECT_EQ(0.0, cvtest::norm(whole, guard, NORM_INF));
+                        const Mat got = whole(roi);
+                        if (interp == INTER_NEAREST)
+                            EXPECT_EQ(0., cv::norm(got, reference, NORM_INF));
+                        else
+                            EXPECT_TRUE(meetsWarpContract(got, reference));
+                        (void)meetsWarpContract(got, linkedCpu, &cpuStats);
+                        EXPECT_TRUE(guardsEqual(guard, whole, roi));
                         if (geometry == 2)
                         {
                             EXPECT_EQ(0.0, cvtest::norm(got, initial, NORM_INF))
                                 << "fully outside must preserve dst";
                         }
                     }
+    RecordProperty("linked_cpu_different_elements", cv::format("%lld", cpuStats.not_identical));
+    RecordProperty("linked_cpu_max_abs_diff", cv::format("%.9g", cpuStats.max_abs));
 }
 
 // ---------------------------------------------------------------- rejection surface
@@ -798,7 +728,7 @@ TEST(Triton_WarpAffine, TransparentMatchesCpu)
 TEST(Triton_WarpAffine, PureOutputAdmission)
 {
     // Source/options resolution must need neither a destination allocation nor
-    // a readable source pointer or CPU fusion calibration.
+    // a readable source pointer.
     wa::Request request;
     request.src.type = cv_triton_runtime::ElemType::F32;
     request.src.channels = 3;

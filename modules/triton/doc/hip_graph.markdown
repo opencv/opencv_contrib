@@ -117,7 +117,7 @@ After successful work:
 
 1. Synchronize the stream.
 2. Destroy the graph executable, then the graph.
-3. Release graph-retained module/table references only after all graphs are destroyed.
+3. Retire each native graph and its executable when their replays have completed.
 4. Reclaim resources from completed launches.
 5. Destroy events, free storage and destroy the stream.
 

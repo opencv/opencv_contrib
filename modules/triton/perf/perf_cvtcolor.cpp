@@ -11,8 +11,8 @@
 // establish numerical equivalence. Measurements include public submission and
 // stream completion, not pure device time.
 //
-// Compile and first-load costs are excluded by warming up before the measured cycle, and the
-// destination is preallocated so allocation is not in the timed region.
+// Compile and first-load costs are excluded by warming up before the measured cycle. The
+// destination is preallocated, while per-submission tables and temporary allocations are timed.
 //
 // Host submission overhead can dominate short operations. These public-call
 // timings do not isolate device execution time.
@@ -48,7 +48,7 @@ PERF_TEST_P(Sz_Code, TritonCvtColor, testing::Combine(colorPerfSizes(), testing:
     triton_validation::Image src;
     src.upload(host);
     triton_validation::Stream stream;                     // explicit non-default stream
-    triton_validation::Image dst(size, CV_8UC(row->dcn)); // preallocated: reusable, excluded
+    triton_validation::Image dst(size, CV_8UC(row->dcn)); // output allocation precedes the cycle
 
     for (int i = 0; i < 20; ++i)
         triton_validation::cvtColor(src, dst, code, stream);
@@ -62,9 +62,7 @@ PERF_TEST_P(Sz_Code, TritonCvtColor, testing::Combine(colorPerfSizes(), testing:
 
     const cv::Mat result = dst.download();
     ASSERT_TRUE(triton_test::meetsCvtContract(result, triton_test::cpuCvt(host, row->code), host,
-                                              triton_test::cvt_cases::floatArithmetic(row->code),
-                                              triton_test::cvt_cases::floatArithmetic(row->code) &&
-                                                  cv_triton_color::float_cpu_separate4()));
+                                              triton_test::cvt_cases::floatArithmetic(row->code)));
     SANITY_CHECK(result, 1e-10);
 }
 
@@ -114,9 +112,7 @@ PERF_TEST_P(Sz_ExtendedCvt, TritonCvtColorExtended,
     }
     const cv::Mat result = dst.download();
     ASSERT_TRUE(triton_test::meetsCvtContract(result, triton_test::cpuCvt(host, row->code), host,
-                                              triton_test::cvt_cases::floatArithmetic(row->code),
-                                              triton_test::cvt_cases::floatArithmetic(row->code) &&
-                                                  cv_triton_color::float_cpu_separate4()));
+                                              triton_test::cvt_cases::floatArithmetic(row->code)));
     SANITY_CHECK(result, 1e-10);
 }
 

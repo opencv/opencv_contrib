@@ -4,7 +4,7 @@
 
 // Copyright 2026, The FlagOS Contributors.
 // The GpuMat entries of opencv2/triton.hpp on a build without cv::cuda (TRITON_BACKEND=hip).
-// Compiled INSTEAD of cuda_resize_adapter.cpp, never alongside it: both define the same
+// Compiled INSTEAD of cuda_adapter.cpp, never alongside it: both define the same
 // symbols, so the public API is identical across backends.
 //
 // cv::cuda::GpuMat and cv::cuda::Stream exist as types on every OpenCV build, but without
@@ -50,7 +50,7 @@ String backendName()
 
 void releaseGraphResources()
 {
-    detail::releaseCapturePins();
+    detail::collectGraphResources();
 }
 
 void resize(InputArray, OutputArray, Size, double, double, int, cuda::Stream &)

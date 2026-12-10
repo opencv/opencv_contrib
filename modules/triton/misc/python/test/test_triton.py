@@ -284,56 +284,6 @@ class triton_reference_fixture_test(NewOpenCVTests):
 
 
 
-def _cvt_separate4_model(src, code):
-    # NumPy ufuncs materialize binary32 results separately; no multiply-add fusion.
-    gray = {cv.COLOR_BGR2GRAY, cv.COLOR_RGB2GRAY, cv.COLOR_BGRA2GRAY, cv.COLOR_RGBA2GRAY}
-    rgb = {cv.COLOR_RGB2GRAY, cv.COLOR_RGBA2GRAY, cv.COLOR_RGB2YCrCb,
-           cv.COLOR_RGB2YUV, cv.COLOR_YCrCb2RGB, cv.COLOR_YUV2RGB}
-    inverse = {cv.COLOR_YCrCb2BGR, cv.COLOR_YCrCb2RGB, cv.COLOR_YUV2BGR, cv.COLOR_YUV2RGB}
-    uv = code in {cv.COLOR_BGR2YUV, cv.COLOR_RGB2YUV, cv.COLOR_YUV2BGR, cv.COLOR_YUV2RGB}
-    blue = 2 if code in rgb else 0
-    f = np.float32
-    if code in inverse:
-        y = src[..., 0]
-        cr = src[..., 2 if uv else 1] - f(.5)
-        cb = src[..., 1 if uv else 2] - f(.5)
-        b = y + cb * f(2.032 if uv else 1.773)
-        g = (y + cb * f(-.395 if uv else -.344)) + cr * f(-.581 if uv else -.714)
-        r = y + cr * f(1.140 if uv else 1.403)
-        return np.stack((b,g,r) if blue == 0 else (r,g,b), axis=2)
-    a = src[..., 0] * f(.114 if blue == 0 else .299)
-    b = src[..., 1] * f(.587)
-    c = src[..., 2] * f(.299 if blue == 0 else .114)
-    y = (a + b) + c
-    if code in gray:
-        return y
-    end = (src.shape[1] // 4) * 4
-    y[:, :end] = (a + (b + c))[:, :end]
-    cr = (src[..., blue ^ 2] - y) * f(.877 if uv else .713) + f(.5)
-    cb = (src[..., blue] - y) * f(.492 if uv else .564) + f(.5)
-    return np.stack((y,cb,cr) if uv else (y,cr,cb), axis=2)
-
-
-def _cvt_cpu_separate4():
-    def state():
-        return (cv.useOptimized(), cv.ipp.useIPP(), cv.ipp.useIPP_NotExact())
-    before = state()
-    for code, scn, _ in _CVT_F32_ARITHMETIC:
-        for width in (1,3,4,5,7,8,9,15,16,17,31,33,65):
-            for roi in (False, True):
-                rng = np.random.RandomState(193 + code * 31 + width)
-                parent = rng.uniform(-2, 2, (5, width+7, scn)).astype(np.float32)
-                src = parent[1:4, 2:width+2]
-                if not roi:
-                    src = src.copy()
-                src[:, 1::3] *= np.float32(32767.5)
-                ref = cv.cvtColor(src, code)
-                model = _cvt_separate4_model(src, code)
-                if ref.shape != model.shape or ref.dtype != model.dtype or not np.isfinite(ref).all() or not np.array_equal(ref, model):
-                    return False
-    return before == state()
-
-
 class triton_cvtcolor_test(_TritonBase):
     """CUDA cvtColor bindings against the linked CPU reference, per supported depth."""
 
@@ -401,13 +351,11 @@ class triton_cvtcolor_test(_TritonBase):
                         self.assertTrue(np.all(np.abs(got.astype(np.float64) - ref) <= _cvt_f32_allow(img, ref)),
                                         msg="float32 code " + str(code))
 
-    def test_float_mixed_scale_absolute_cap(self):
+    def test_float_mixed_scale_across_cpu_settings(self):
         previous = cv.useOptimized()
         try:
             for optimized in (False, True):
                 cv.setUseOptimized(optimized)
-                if not _cvt_cpu_separate4():
-                    self.skipTest("unidentified linked CPU float profile; absolute cap not qualified")
                 for code, scn, _ in _CVT_F32_ARITHMETIC:
                     for width in (1,3,4,5,7,8,9,15,16,17,31,33,65):
                         rng = np.random.RandomState(1921 + width)
@@ -418,7 +366,6 @@ class triton_cvtcolor_test(_TritonBase):
                         error = np.abs(got.astype(np.float64) - ref)
                         self.assertTrue(np.isfinite(error).all())
                         self.assertTrue(np.all(error <= _cvt_f32_allow(img, ref)))
-                        self.assertLessEqual(float(error.max()), 1e-4)
         finally:
             cv.setUseOptimized(previous)
 

@@ -114,11 +114,7 @@ struct Normalized
     // Both views have matching depth; normalize owns the family-specific admission.
     bool u16 = false;
     bool f32 = false;
-    bool f32_cpu_separate4 = false;
 };
-
-// Private linked-CPU arithmetic identification; never receives user image data.
-CV_EXPORTS bool float_cpu_separate4();
 
 // Source admission used by every adapter before output allocation. A real source
 // view (pointer, shape, byte step and optional allocation span) is required; no device access.

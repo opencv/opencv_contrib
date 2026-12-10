@@ -3,12 +3,7 @@
 // of this distribution and at http://opencv.org/license.html.
 
 // Copyright 2026, The FlagOS Contributors.
-// Platform-agnostic core of cv::triton::resize. Both entries -- resizeCore() (device pointers)
-// and the GpuMat adapter (cuda_resize_adapter.cpp) -- reduce to detail::resizeDevice(), which
-// hands the request to the runtime JIT (src/runtime/runtime.hpp) and maps its status to an
-// OpenCV error. Numerical behavior follows the CPU cv::resize formulas. There is
-// no CPU or cv::cuda fallback: a successful call has submitted the requested
-// computation or the identity copy.
+// Shared adapter entry points for runtime submission and OpenCV error mapping.
 #include "precomp.hpp"
 #include "runtime/cvtcolor.hpp"
 #include "runtime/warpaffine.hpp"
@@ -88,48 +83,6 @@ void cvtColorDevice(const cv_triton_color::Request &req, int device, std::uintpt
 }
 
 } // namespace detail
-
-void resizeCore(const ImageView &src, const ImageView &dst, Size dsize, int interpolation,
-                const ExecutionContext &ctx, double scaleX, double scaleY)
-{
-    if (dsize.width <= 0 || dsize.height <= 0)
-        CV_Error(Error::StsUnsupportedFormat,
-                 "cv::triton::resizeCore: dsize must be explicit and non-empty");
-    // The shared view supports all operator depths; resize admits only CV_8U/CV_32F.
-    // Reject other depths before compilation with StsUnsupportedFormat.
-    for (const ImageView *v : {&src, &dst})
-    {
-        const int depth = CV_MAT_DEPTH(v->type);
-        if (depth != CV_8U && depth != CV_32F)
-            CV_Error(
-                Error::StsUnsupportedFormat,
-                cv::format("cv::triton::resize: depth %d is not supported (CV_8U and CV_32F only)",
-                           depth));
-    }
-    if (!runtime::deviceAvailable(ctx.device))
-        CV_Error(Error::StsNotImplemented,
-                 "cv::triton::resizeCore: no usable backend device for ctx.device; "
-                 "this module never falls back to CPU or cv::cuda");
-    // scaleX/scaleY are kernel-space (source pixels per destination pixel); the computation uses
-    // the inverse, as cv::resize's fx/fy. 1/(1/fx) is not always fx in double, so a caller that
-    // holds the original fx/fy and needs bit-exactness with cv::resize(fx, fy) should use the
-    // GpuMat entry, which passes them through unchanged.
-    const double fx = scaleX > 0 ? 1.0 / scaleX : 0.0;
-    const double fy = scaleY > 0 ? 1.0 / scaleY : 0.0;
-    // dsize is explicit here, so cv::resize's precedence ignores fx/fy unless both scales are
-    // given: then they are the inverse scales and dsize must already equal cvRound(src * f).
-    Size ds = dsize;
-    if (fx > 0 && fy > 0)
-    {
-        if (dsize != Size(cvRound(src.cols * fx), cvRound(src.rows * fy)))
-            CV_Error(Error::StsBadArg,
-                     "cv::triton::resizeCore: dsize disagrees with scaleX/scaleY");
-        ds = Size();
-    }
-    detail::resizeDevice(detail::toDeviceView(src, ctx.device, 0, 0),
-                         detail::toDeviceView(dst, ctx.device, 0, 0), ds, fx, fy, interpolation,
-                         ctx.device, ctx.stream);
-}
 
 }
 } // namespace cv::triton

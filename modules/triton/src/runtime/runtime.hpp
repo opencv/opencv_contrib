@@ -11,14 +11,14 @@
 //
 // Binaries are resolved through the process-local module cache, the verified disk
 // cache, or a separate Torch-free compile-helper process. Python is not embedded.
-// Resize coordinate/coefficient tables are built in C++, uploaded on the caller's
-// stream, and made visible to other streams through events. Launch arguments are
+// Temporary resize and color tables are built in C++ for each submission and
+// uploaded on the caller's stream. Launch arguments are
 // checked against the verified manifest and supported compiler ABI.
 //
 // Modules and tables remain alive until their launches complete. Captured graphs
-// retain resources until releaseCapturePins() is called. Cache eviction drops only
+// retain resources through native graph destruction. Cache eviction drops only
 // the cache reference; potentially blocking driver cleanup runs outside the state
-// mutex. First use of a key may compile, load a module, allocate and upload tables.
+// mutex. First use of a key may compile and load a module.
 #ifndef OPENCV_TRITON_RUNTIME_HPP
 #define OPENCV_TRITON_RUNTIME_HPP
 #include <cstdint>
@@ -74,8 +74,8 @@ namespace detail
 /** ImageView -> the runtime's device view (alloc_base/bytes = the owning allocation, 0 = unknown). */
 cv_triton_runtime::DeviceView toDeviceView(const ImageView &v, int device,
                                            std::uintptr_t alloc_base, std::size_t alloc_bytes);
-/** The common entry of resizeCore() and the GpuMat adapter. dsize empty = fx/fy given (the
- *  caller's values, passed through unchanged). Raises the mapped OpenCV error. */
+/** Shared resize submission for DeviceImage and GpuMat. An empty dsize uses the
+ *  caller's fx/fy unchanged. Raises the mapped OpenCV error. */
 void resizeDevice(const cv_triton_runtime::DeviceView &src,
                   const cv_triton_runtime::DeviceView &dst, Size dsize, double fx, double fy,
                   int interpolation, int device, std::uintptr_t stream);
@@ -104,9 +104,10 @@ struct RuntimeStats
     long long disk_hits = 0;       //!< verified artifact loaded without running the helper
     long long disk_rejected = 0;   //!< artifact on disk that failed verification
     long long module_loads = 0, module_hits = 0, module_evictions = 0, module_frees = 0;
-    long long table_uploads = 0, table_hits = 0, table_evictions = 0, table_frees = 0;
+    long long table_uploads = 0, table_frees = 0;
+    std::size_t live_table_bytes = 0;  //!< submitted allocations not yet observed free
+    std::size_t graph_table_bytes = 0; //!< total table allocation sizes owned by live captures
     long long deferred = 0;           //!< evictions of a resource still held by an in-flight launch
-    long long cross_stream_waits = 0; //!< launches that waited on another stream's table upload
     long long launches = 0, copies = 0;
     long long cleanup_errors = 0, retired_resources = 0;
     std::string last_cleanup_error;
@@ -117,19 +118,12 @@ struct RuntimeStats
 };
 CV_EXPORTS RuntimeStats runtimeStats();
 CV_EXPORTS void resetRuntimeStats();
-/** Cache capacities in entries (defaults 64 modules, 256 table sets). Shrinking evicts now. */
-CV_EXPORTS void setCacheLimits(int modules, int tables);
+/** Bound the executable module LRU by number of entries. */
+CV_EXPORTS void setModuleCacheLimit(int modules);
 /** Observe completed launches now (normally done at every call). */
 CV_EXPORTS void reapCompleted();
-/** Release all capture holds across this loaded runtime's contexts and host threads.
- * Caller coordination and completion are required: stop new related capture/replay/
- * submissions, wait for all submitted replays on their streams/events, then destroy or
- * permanently disable related graph executables. Neither template nor executable
- * destruction is a completion fence. This is not a per-graph/current-context release.
- * See cv::triton::releaseGraphResources() and doc/maintenance.markdown, Graph resources.
- * Internal locking protects bookkeeping only; this function does not establish GPU completion.
- */
-CV_EXPORTS void releaseCapturePins();
+/** Collect completed graph owners without releasing any resources of live graphs. */
+CV_EXPORTS void collectGraphResources();
 /** Fill newly allocated table buffers with 0xFF before the upload, so a launch that read a
  *  table before its upload completed produces garbage instead of plausible numbers. */
 CV_EXPORTS void setPoisonNewTables(bool on);

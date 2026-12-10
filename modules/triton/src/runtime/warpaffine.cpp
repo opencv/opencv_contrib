@@ -8,14 +8,10 @@
 #include "../precomp.hpp"
 #endif
 #include "warpaffine.hpp"
-#include "opencv2/core/utility.hpp"   // cv::useOptimized
 #include "opencv2/imgproc.hpp"        // cv::INTER_AREA (the CPU rewrite this follows)
 #include <algorithm>
 #include <cmath>
 #include <sstream>
-#include <map>
-#include <mutex>
-#include <tuple>
 #include <limits>
 namespace cv_triton_warp
 {
@@ -39,79 +35,6 @@ Status unsupported(Reason r, std::string msg)
     s.reason = r;
     s.message = std::move(msg);
     return s;
-}
-
-// Hardware FMA support does not identify the arithmetic compiled into imgproc.
-// Calibrate the linked CPU vector path at rounding ties, with no CPU feature
-// toggles and no device work. Padding keeps every sampled column out of the tail.
-// Type/channel dispatch and useOptimized are part of the calibration identity.
-bool reference_fused(int depth, int channels)
-{
-    static std::mutex mutex;
-    static std::map<std::tuple<int, int, bool>, bool> cache;
-    const auto key = std::make_tuple(depth, channels, cv::useOptimized());
-    std::lock_guard<std::mutex> lock(mutex);
-    const auto found = cache.find(key);
-    if (found != cache.end())
-        return found->second;
-
-    cv::Mat ids(37, 53, CV_MAKETYPE(CV_16U, channels));
-    for (int y = 0; y < ids.rows; ++y)
-        for (int x = 0; x < ids.cols; ++x)
-            for (int c = 0; c < channels; ++c)
-                ids.ptr<unsigned short>(y)[x * channels + c] =
-                    static_cast<unsigned short>(1 + (y * ids.cols + x) * 17 + c * 73);
-    cv::Mat source;
-    ids.convertTo(source, CV_MAKETYPE(depth, channels));
-    if (depth == CV_8U)
-        for (int y = 0; y < source.rows; ++y)
-            for (int x = 0; x < source.cols * channels; ++x)
-                source.ptr<unsigned char>(y)[x] =
-                    static_cast<unsigned char>(ids.ptr<unsigned short>(y)[x] % 251 + 1);
-
-    // Fixed probes are independent of the user's matrix, seed or expected image.
-    const double probes[][6] = {{1, 1.9, -20, .4, 1, -10}, {.9, .43589, -14, -.43589, .9, 10}};
-    bool matches[2] = {true, true};
-    for (const auto &matrix : probes)
-    {
-        double sampling[6];
-        invert(matrix, sampling);
-        float a[6];
-        for (int i = 0; i < 6; ++i)
-            a[i] = static_cast<float>(sampling[i]);
-        cv::Mat reference;
-        cv::warpAffine(source, reference, cv::Mat(2, 3, CV_64F, const_cast<double *>(matrix)),
-                       cv::Size(256, 37), cv::INTER_NEAREST, cv::BORDER_CONSTANT);
-        cv::Mat src64, ref64;
-        source.convertTo(src64, CV_MAKETYPE(CV_64F, channels));
-        reference.convertTo(ref64, CV_MAKETYPE(CV_64F, channels));
-        for (int fused = 0; fused < 2; ++fused)
-            for (int y = 0; y < 37 && matches[fused]; ++y)
-                for (int x = 0; x < 53 && matches[fused]; ++x)
-                {
-                    // Volatile intermediates prohibit compiler FMA contraction
-                    // in the unfused alternative, regardless of module flags.
-                    volatile float rowx = y * a[1], rowy = y * a[4];
-                    const float rx = rowx + a[2], ry = rowy + a[5];
-                    volatile float colx = x * a[0], coly = x * a[3];
-                    const float sx = fused ? std::fma(float(x), a[0], rx) : colx + rx;
-                    const float sy = fused ? std::fma(float(x), a[3], ry) : coly + ry;
-                    const int ix = cvRound(sx), iy = cvRound(sy);
-                    for (int c = 0; c < channels; ++c)
-                    {
-                        const double predicted = ix >= 0 && ix < 53 && iy >= 0 && iy < 37
-                                                     ? src64.ptr<double>(iy)[ix * channels + c]
-                                                     : 0;
-                        if (predicted != ref64.ptr<double>(y)[x * channels + c])
-                            matches[fused] = false;
-                    }
-                }
-    }
-    if (matches[0] == matches[1])
-        CV_Error(cv::Error::StsUnsupportedFormat,
-                 "cv::triton::warpAffine: linked CPU vector arithmetic could not be identified");
-    cache.emplace(key, matches[1]);
-    return matches[1];
 }
 
 bool is_border(int b)
@@ -210,8 +133,8 @@ Status validate_output(const Request &req, int dst_h, int dst_w)
     const Status prepared_matrix = sampling_matrix(req, matrix);
     if (!prepared_matrix.ok())
         return prepared_matrix;
-    // Bound each float multiply/add term before calibration or allocation.
-    // The conservative absolute-term bound covers both fused/split forms;
+    // Bound each float multiply/add term before allocation.
+    // The conservative absolute-term bound covers the coordinate evaluation;
     // CUBIC clamps before integer conversion, other modes need an int32 margin.
     const double rounding = 1.0 + 8.0 * std::numeric_limits<float>::epsilon();
     for (int row = 0; row < 2; ++row)
@@ -288,8 +211,6 @@ Status normalize(const Request &req, Normalized &out)
     out.block_w = 128;
     out.num_warps = 4;
 
-    const int depth = out.u8 ? CV_8U : (out.u16 ? CV_16U : CV_32F);
-    out.fused = reference_fused(depth, s.channels);
     return prepared();
 }
 
@@ -320,7 +241,7 @@ std::string constexprs_text(const Normalized &n)
 {
     std::ostringstream o;
     o << "BLOCK_H=" << n.block_h << ",BLOCK_W=" << n.block_w << ",BORDER=" << n.border_mode_code
-      << ",BORDER_X=" << n.border_x << ",BORDER_Y=" << n.border_y << ",FUSED=" << (n.fused ? 1 : 0)
+      << ",BORDER_X=" << n.border_x << ",BORDER_Y=" << n.border_y
       << ",TRANSPARENT=" << (n.border_mode_code == cv::BORDER_TRANSPARENT ? 1 : 0);
     // U8/U16 exist only on the kernels that convert their loads (LINEAR, CUBIC); the NEAREST
     // kernel copies the element unchanged, so its dtype is carried by the pointer type alone

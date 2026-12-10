@@ -34,10 +34,7 @@ String backendName()
 
 void releaseGraphResources()
 {
-    // The whole graph lifecycle responsibility of this module: the runtime pins the compiled
-    // module and its tables when a launch is recorded into a capturing stream, and cannot know
-    // when the caller's graph is destroyed. See the declaration for the contract and the cost.
-    detail::releaseCapturePins();
+    detail::collectGraphResources();
 }
 
 namespace
@@ -45,21 +42,7 @@ namespace
 
 ImageView toImageView(const cuda::GpuMat &m)
 {
-    Size whole;
-    Point ofs;
-    m.locateROI(whole, ofs);
-
-    ImageView v;
-    v.ptr = reinterpret_cast<std::uintptr_t>(m.cudaPtr());
-    v.rows = m.rows;
-    v.cols = m.cols;
-    v.type = m.type();
-    v.step = m.step;
-    v.whole_rows = whole.height;
-    v.whole_cols = whole.width;
-    v.offset_y = ofs.y;
-    v.offset_x = ofs.x;
-    return v;
+    return {reinterpret_cast<std::uintptr_t>(m.cudaPtr()), m.rows, m.cols, m.type(), m.step};
 }
 
 // Validate actual CUDA ownership, rather than labelling every pointer with the

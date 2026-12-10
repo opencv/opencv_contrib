@@ -29,38 +29,6 @@ enum class Reclaim
     Error
 };
 
-// Upload cleanup decisions:
-// - capture: retain without driver cleanup; destroyed context: drop host ownership;
-// - unknown context or an upload without a recorded completion event: retain;
-// - event error/not-ready: retain (a device wait alone cannot release host bytes);
-// - proven completion, or no upload started: free storage, then destroy the event.
-// False keeps the entire owner for later cleanup; true permits owner destruction.
-template <class Query, class Wait, class Free, class Destroy>
-bool releaseUpload(bool capture, ContextLife life, bool started, bool recorded, Query query,
-                   Wait wait, Free free, Destroy destroy)
-{
-    if (capture)
-        return false;
-    if (life == ContextLife::Gone)
-        return true;
-    if (life == ContextLife::Unknown || (started && !recorded))
-        return false;
-    if (started)
-    {
-        const Completion completion = query();
-        if (completion == Completion::Error)
-            return false;
-        if (completion == Completion::NotReady)
-        {
-            // Even a successful device wait does not establish that host staging
-            // bytes can be released. Both success and failure preserve ownership.
-            wait();
-            return false;
-        }
-    }
-    return free() && destroy();
-}
-
 // The query is deliberately lazy: capture and dead/unknown contexts never touch an event.
 template <class Query> Reclaim completionDecision(bool capturing, ContextLife life, Query query)
 {

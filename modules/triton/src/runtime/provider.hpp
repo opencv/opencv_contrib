@@ -195,13 +195,15 @@ struct LaunchConfig
 struct Target
 {
     std::string backend = "cuda";
-    int arch = 90;
+    std::string arch = "90";
     int warp_size = 32;
 };
 struct Toolchain
 {
     std::string compiler = "triton-3.6.0"; // compiler identity and version
     std::string source_sha256;             // the shipped kernels source file
+    std::string toolchain_id, helper_sha256;
+    int driver_version = 0;
 };
 
 struct KernelKey
