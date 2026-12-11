@@ -23,6 +23,7 @@
 #include <cstring>
 #include <fstream>
 #include <iostream>
+#include <locale>
 #include <map>
 #include <sstream>
 #include <stdexcept>
@@ -349,6 +350,7 @@ static std::string nodeInventory(hipGraph_t graph, int expectedCalls, const std:
             hipKernelNodeParams p{};
             checked(hipGraphKernelNodeGetParams(node, &p));
             std::ostringstream k;
+            k.imbue(std::locale::classic());
             k << "fn=" << p.func << " grid=" << p.gridDim.x << "," << p.gridDim.y << ","
               << p.gridDim.z << " block=" << p.blockDim.x << "," << p.blockDim.y << ","
               << p.blockDim.z << " shared=" << p.sharedMemBytes;
@@ -365,6 +367,7 @@ static std::string nodeInventory(hipGraph_t graph, int expectedCalls, const std:
             "missing kernel work or poison accidentally captured");
     (void)op;
     std::ostringstream o;
+    o.imbue(std::locale::classic());
     o << "{\"nodes\":" << count << ",\"kernel_nodes\":" << kernels << ",\"memcpy_nodes\":" << copies
       << ",\"memset_nodes\":" << memsets << ",\"launches\":[";
     bool first = true;
@@ -668,6 +671,7 @@ int main(int argc, char **argv)
             return sorted[low] * (high - pos) + sorted[high] * (pos - low);
         };
         // Retain raw timing samples alongside the per-call summary.
+        std::cout.imbue(std::locale::classic());
         std::cout.precision(17);
         std::cout
             << "{\"case_id\":" << J::json_quote(text(c, "id"))

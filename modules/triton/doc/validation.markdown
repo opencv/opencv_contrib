@@ -119,6 +119,8 @@ depths and check pitched color ROIs. Separate default cases cover overlapping
 views, rejected requests and cross-stream ordering. CUDA runs its native
 Graph lifetime and artifact integrity checks. On HIP the registered
 `opencv_test_triton_hip` case runs the native asynchronous and capture checks.
+It checks replay output and independent resource release under the runtime's
+default dispatch policy. It reports native graph node types for diagnosis.
 The CPU-only source controls above cover compile protocol errors and cache
 maintenance for both backends. Use `--test_tag_enable=verylong`
 with the common binary for the extended matrices, and pass

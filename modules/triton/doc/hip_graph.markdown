@@ -61,6 +61,11 @@ compiled binary and metadata. Kernel-node parameters record actual functions,
 grid/block/shared-memory geometry and work counts. It does not select a binary
 by filename or bypass the public entry.
 
+On Hygon DTK 26.04, run the node inventory diagnostic with
+`HIP_GRAPH_ACCUMULATE_DISPATCH=0` when dispatch aggregation hides the standard
+kernel nodes. Record the setting with the diagnostic results. Routine HIP
+correctness checks validate default-policy replay and resource lifetime separately.
+
 ## Correctness and lifetime controls
 
 Each request checks:

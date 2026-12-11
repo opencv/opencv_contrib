@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <locale>
 #include <sstream>
 #include <stdexcept>
 #include "dispatch_table.hpp"
@@ -295,6 +296,7 @@ Status normalize(const ResizeRequest &req, Normalized &out)
 std::string KernelKey::text() const
 {
     std::ostringstream o;
+    o.imbue(std::locale::classic());
     o << "kernel=" << kernel << ";sig=" << signature << ";cx=";
     for (std::size_t i = 0; i < constexprs.size(); ++i)
         o << (i ? "," : "") << constexprs[i].first << "=" << constexprs[i].second;

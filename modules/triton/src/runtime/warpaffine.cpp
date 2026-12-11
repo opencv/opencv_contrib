@@ -11,6 +11,7 @@
 #include "opencv2/imgproc.hpp"        // cv::INTER_AREA (the CPU rewrite this follows)
 #include <algorithm>
 #include <cmath>
+#include <locale>
 #include <sstream>
 #include <limits>
 namespace cv_triton_warp
@@ -240,6 +241,7 @@ std::string signature(const Normalized &n)
 std::string constexprs_text(const Normalized &n)
 {
     std::ostringstream o;
+    o.imbue(std::locale::classic());
     o << "BLOCK_H=" << n.block_h << ",BLOCK_W=" << n.block_w << ",BORDER=" << n.border_mode_code
       << ",BORDER_X=" << n.border_x << ",BORDER_Y=" << n.border_y
       << ",TRANSPARENT=" << (n.border_mode_code == cv::BORDER_TRANSPARENT ? 1 : 0);

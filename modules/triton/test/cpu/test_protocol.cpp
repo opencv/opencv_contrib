@@ -8,6 +8,7 @@
 #include "compile_protocol.hpp"
 #include <cerrno>
 #include <chrono>
+#include <clocale>
 #include <climits>
 #include <csignal>
 #include <dirent.h>
@@ -20,6 +21,7 @@
 #include <sys/prctl.h>
 #endif
 #include <iostream>
+#include <locale>
 #include <stdexcept>
 namespace
 {
@@ -32,6 +34,36 @@ void require(bool value, const char *what)
 {
     if (!value)
         throw std::runtime_error(what);
+}
+
+struct GroupedNumbers : std::numpunct<char>
+{
+    char do_thousands_sep() const override { return '.'; }
+    std::string do_grouping() const override { return "\3"; }
+};
+
+void checkNumericLocale()
+{
+    const std::string previous = std::setlocale(LC_NUMERIC, nullptr);
+    for (const char *name : {"de_DE.UTF-8", "fr_FR.UTF-8"})
+    {
+        if (!std::setlocale(LC_NUMERIC, name))
+            continue;
+        require(std::string(std::localeconv()->decimal_point) == ",", "test needs a comma decimal locale");
+        cv_triton_runtime::Json value;
+        std::string why;
+        const bool ok = cv_triton_runtime::json_parse(
+            R"({"created_unix":1700000000.25,"elapsed_s":1.25e-1})", value, why);
+        const auto *created = value.get("created_unix");
+        const auto *elapsed = value.get("elapsed_s");
+        const bool matches = ok && created && elapsed && created->num == 1700000000.25 &&
+                             elapsed->num == 0.125;
+        require(std::setlocale(LC_NUMERIC, previous.c_str()) != nullptr, "restore LC_NUMERIC");
+        require(matches, "JSON fractions must parse under a comma decimal locale");
+        std::cout << "PASS: JSON number parsing under " << name << '\n';
+        return;
+    }
+    std::cout << "SKIP: comma decimal locale unavailable\n";
 }
 }
 
@@ -46,6 +78,21 @@ try
     std::string why;
     require(json_parse("{\"x\":[1,true,\"quote\\\"\"]}", value, why), "valid JSON");
     require(!json_parse("{\"x\":[1,}", value, why), "malformed JSON must fail");
+    require(json_parse(R"("\u0041\u00e9\u20AC\uD83D\uDE00")", value, why) &&
+                value.kind == Json::String && value.str == "A\xC3\xA9\xE2\x82\xAC\xF0\x9F\x98\x80",
+            "valid Unicode escapes, including a surrogate pair");
+    for (const char *invalid : {R"("\uGGGG")", R"("\u12x4")", R"("\u123")", R"("\u+123")",
+                                R"("\uD800")", R"("\uDC00")", R"("\uD800\u0041")"})
+        require(!json_parse(invalid, value, why), invalid);
+    require(json_parse("[0,-0,12,-0.25,1e+2,1E-2]", value, why) && value.arr.size() == 6 &&
+                value.arr[1].kind == Json::Number && value.arr[3].num == -0.25 &&
+                value.arr[4].num == 100 && value.arr[5].num == 0.01,
+            "valid integer, fraction and exponent forms");
+    for (const char *invalid : {"[1-2]", "[01]", "[+1]", "[.1]", "[1.]", "[--1]", "[-]",
+                                "[1e]", "[1e+]", "[1e+-2]", "[1e--2]", "[1e2.3]",
+                                "[1e9999]", "[1e-9999]"})
+        require(!json_parse(invalid, value, why), invalid);
+    checkNumericLocale();
 
     KernelKey key;
     key.kernel = "test_kernel";
@@ -63,6 +110,14 @@ try
     require(value.get("key") && key_text_from_json(*value.get("key"), rebuilt, why) &&
                 rebuilt == text,
             "C++ key/request round trip");
+    const std::locale previousLocale = std::locale::global(std::locale(std::locale::classic(), new GroupedNumbers));
+    const std::string groupedKey = key.text();
+    const std::string groupedRequest = make_request(key, "/source.py", argv[2]);
+    std::string groupedRebuilt;
+    const bool groupedOk = key_text_from_json(*value.get("key"), groupedRebuilt, why);
+    std::locale::global(previousLocale);
+    require(groupedOk && groupedKey == text && groupedRequest == request && groupedRebuilt == text,
+            "cache key and JSON request must ignore locale-specific digit grouping");
     KernelKey changed = key;
     changed.toolchain.source_sha256 = sha256_hex("new source");
     require(changed.text() != text, "source identity changes key");

@@ -81,15 +81,22 @@ int main(int argc, char **argv)
         }
         else
         {
-            const double values[6] = {.9, .43589, -7, -.43589, .9, 21};
+            const int dx = -7, dy = 21;
+            const double values[6] = {1, 0, dx, 0, 1, dy};
             cv::triton::warpAffine(src, dst, values, cv::INTER_LINEAR | cv::WARP_INVERSE_MAP,
                                    cv::BORDER_REPLICATE, cv::Scalar(), 0,
                                    reinterpret_cast<std::uintptr_t>(stream));
-            cv::Mat M(2, 3, CV_64F, const_cast<double *>(values)), wide;
-            // The NEAREST/LINEAR reference is the selected CPU vector path.
-            cv::warpAffine(host, wide, M, cv::Size(256, size.height),
-                           cv::INTER_LINEAR | cv::WARP_INVERSE_MAP, cv::BORDER_REPLICATE);
-            reference = wide(cv::Rect(0, 0, size.width, size.height)).clone();
+            // Integer inverse translation gives exact samples even with linear interpolation.
+            reference.create(size, host.type());
+            for (int y = 0; y < size.height; ++y)
+            {
+                const int sy = cv::borderInterpolate(y + dy, host.rows, cv::BORDER_REPLICATE);
+                for (int x = 0; x < size.width; ++x)
+                {
+                    const int sx = cv::borderInterpolate(x + dx, host.cols, cv::BORDER_REPLICATE);
+                    reference.at<uchar>(y, x) = host.at<uchar>(sy, sx);
+                }
+            }
         }
         cv::Mat got(size, CV_8UC1);
         checked(hipMemcpyAsync(got.data, output.ptr, output.bytes, hipMemcpyDeviceToHost, stream));

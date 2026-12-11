@@ -8,7 +8,15 @@
 #include <cassert>
 #include <functional>
 #include <iostream>
+#include <locale>
 using namespace cv_triton_runtime;
+struct CommaDecimal : std::numpunct<char>
+{
+    char do_decimal_point() const override { return ','; }
+    char do_thousands_sep() const override { return '.'; }
+    std::string do_grouping() const override { return "\3"; }
+};
+
 static Json &field(Json &j, const std::string &key)
 {
     for (auto &p : j.obj)
@@ -213,6 +221,14 @@ int main()
     assert(identity.get("M")->arr.size() == 6 && identity.get("borderValue")->arr[0].num == 0);
     assert(normalized.mode == "INTER_CUBIC" && normalized.matrix[0] == 1 &&
            normalized.matrix[5] == 0);
+    normalized.matrix[2] = 0.125;
+    normalized.cols = 1024;
+    const std::locale previous = std::locale::global(std::locale(std::locale::classic(), new CommaDecimal));
+    const std::string localized = triton_graph::executionJson(normalized);
+    std::locale::global(previous);
+    assert(json_parse(localized, identity, error));
+    assert(identity.get("src_w")->num == 1024);
+    assert(identity.get("M")->arr.size() == 6 && identity.get("M")->arr[2].num == 0.125);
     try
     {
         (void)triton_graph::product(std::numeric_limits<std::size_t>::max(), 2);

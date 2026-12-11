@@ -14,6 +14,8 @@
 #include <cuda.h>
 #include <array>
 #include <cmath>
+#include <initializer_list>
+#include <utility>
 namespace opencv_test
 {
 namespace
@@ -278,7 +280,29 @@ static const double kCubicGeoms[3][6] = {
     {1, 0.35, -0.75, 0, 1, 2.25},
 };
 
-// Measure the linked CPU's width dependence and verify the GPU on the same geometry.
+// Measure the linked CPU's width dependence independently of GPU correctness.
+static std::pair<double, double> cpuRegionWidthDifferences(const Mat &M, const Size &sz, int seeds,
+                                                          std::initializer_list<int> widths)
+{
+    double worst_nearest = 0, worst_linear = 0;
+    for (int seed = 0; seed < seeds; ++seed)
+    {
+        const Mat host = randomImage(sz, CV_8UC1, 400 + seed);
+        const Mat n64 = cpuWarpNatural(host, M, Size(128, sz.height), INTER_NEAREST, BORDER_CONSTANT);
+        const Mat l64 = cpuWarpNatural(host, M, Size(128, sz.height), INTER_LINEAR, BORDER_CONSTANT);
+        for (int w : widths)
+        {
+            const Mat nw = cpuWarpNatural(host, M, Size(w, sz.height), INTER_NEAREST, BORDER_CONSTANT);
+            const Mat lw = cpuWarpNatural(host, M, Size(w, sz.height), INTER_LINEAR, BORDER_CONSTANT);
+            worst_nearest =
+                std::max(worst_nearest, cvtest::norm(nw, n64(Rect(0, 0, w, sz.height)), NORM_INF));
+            worst_linear =
+                std::max(worst_linear, cvtest::norm(lw, l64(Rect(0, 0, w, sz.height)), NORM_INF));
+        }
+    }
+    return {worst_nearest, worst_linear};
+}
+
 TEST(Triton_WarpAffine, CpuRegionWidthSensitivity)
 {
     if (!ready())
@@ -286,27 +310,9 @@ TEST(Triton_WarpAffine, CpuRegionWidthSensitivity)
 
     const Mat M = M6(1, 1.9, -20, 0.4, 1, -10);
     const Size sz(53, 37);
-    const int widths[] = {40, 41, 48, 52};
-
-    double worst_nearest = 0, worst_linear = 0;
-    for (uint64 seed = 0; seed < 24; ++seed)
-    {
-        const Mat host = randomImage(sz, CV_8UC1, 400 + seed);
-        for (int w : widths)
-        {
-            const Mat n64 = cpuWarpNatural(host, M, Size(128, 37), INTER_NEAREST, BORDER_CONSTANT);
-            const Mat l64 = cpuWarpNatural(host, M, Size(128, 37), INTER_LINEAR, BORDER_CONSTANT);
-            const Mat nw = cpuWarpNatural(host, M, Size(w, 37), INTER_NEAREST, BORDER_CONSTANT);
-            const Mat lw = cpuWarpNatural(host, M, Size(w, 37), INTER_LINEAR, BORDER_CONSTANT);
-            worst_nearest =
-                std::max(worst_nearest, cvtest::norm(nw, n64(Rect(0, 0, w, 37)), NORM_INF));
-            worst_linear =
-                std::max(worst_linear, cvtest::norm(lw, l64(Rect(0, 0, w, 37)), NORM_INF));
-        }
-    }
-    RecordProperty("linked_cpu_nearest_max_width_difference", cv::format("%g", worst_nearest));
-    RecordProperty("linked_cpu_linear_max_width_difference", cv::format("%g", worst_linear));
-
+    const auto differences = cpuRegionWidthDifferences(M, sz, 1, {40, 41});
+    RecordProperty("linked_cpu_nearest_max_width_difference", cv::format("%g", differences.first));
+    RecordProperty("linked_cpu_linear_max_width_difference", cv::format("%g", differences.second));
     const Mat host = randomImage(sz, CV_8UC1, 101);
     const Size output(40, 37);
     for (int mode : {INTER_NEAREST, INTER_LINEAR})
@@ -316,17 +322,25 @@ TEST(Triton_WarpAffine, CpuRegionWidthSensitivity)
     }
 }
 
+TEST(Triton_WarpAffine, CpuRegionWidthSensitivityExtended)
+{
+    applyTestTag(CV_TEST_TAG_VERYLONG);
+    const auto differences =
+        cpuRegionWidthDifferences(M6(1, 1.9, -20, 0.4, 1, -10), Size(53, 37), 24, {40, 41, 48, 52});
+    RecordProperty("linked_cpu_nearest_max_width_difference", cv::format("%g", differences.first));
+    RecordProperty("linked_cpu_linear_max_width_difference", cv::format("%g", differences.second));
+}
+
 // CUBIC uses the natural-width CPU reference. Its absolute-x coordinates have
 // no SIMD-body/scalar-tail split. Detect width dependence if that path changes.
-TEST(Triton_WarpAffine, CpuCubicIsWidthInvariant)
+static void checkCpuCubicWidthInvariance(int seeds, std::initializer_list<int> widths)
 {
     const Mat M = M6(1, 1.9, -20, 0.4, 1, -10);
     const Size sz(53, 37);
-    const int widths[] = {40, 41, 48, 64, 100};
     int differing = 0;
     double worst = 0;
     for (int depth : {CV_8U, CV_16U})
-        for (uint64 seed = 0; seed < 24; ++seed)
+        for (int seed = 0; seed < seeds; ++seed)
         {
             const Mat host = randomImage(sz, CV_MAKETYPE(depth, 1), 300 + seed);
             const Mat wide = cpuWarpNatural(host, M, Size(256, 37), INTER_CUBIC, BORDER_CONSTANT);
@@ -341,6 +355,17 @@ TEST(Triton_WarpAffine, CpuCubicIsWidthInvariant)
     EXPECT_EQ(0, differing) << "INTER_CUBIC differed across destination widths (worst " << worst
                             << "); the natural-width call is used as the CUBIC "
                                "reference, so this needs the reference rule revisited";
+}
+
+TEST(Triton_WarpAffine, CpuCubicIsWidthInvariant)
+{
+    checkCpuCubicWidthInvariance(1, {40, 41});
+}
+
+TEST(Triton_WarpAffine, CpuCubicIsWidthInvariantExtended)
+{
+    applyTestTag(CV_TEST_TAG_VERYLONG);
+    checkCpuCubicWidthInvariance(24, {40, 41, 48, 64, 100});
 }
 
 // CUBIC through the module against the natural-width CPU call, at widths that are NOT
@@ -421,7 +446,7 @@ TEST(Triton_WarpAffine, RecordsAccuracy)
         std::cout << "warpAffine " << key << " " << result << '\n';
     }
     std::cout << cv::format(
-        "warpAffine kernel vs the selected CPU reference "
+        "warpAffine compatibility diagnostic vs the linked CPU "
         "(vector path for NEAREST/LINEAR, natural width for CUBIC):\n"
         "  CV_8U  elements %lld  not-identical %lld (%.4f%%)  max|d| %.0f  max norm %.3f\n"
         "  CV_16U elements %lld  not-identical %lld (%.4f%%)  max|d| %.0f  max norm %.3f\n"

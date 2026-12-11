@@ -21,6 +21,7 @@
 #include <cstring>
 #include <ctime>
 #include <fstream>
+#include <locale>
 #include <regex>
 #include <sstream>
 #include <fcntl.h>
@@ -218,6 +219,17 @@ struct Parser
         i += n;
         return true;
     }
+    bool hex4(unsigned &cp)
+    {
+        if (s.size() - i < 4)
+            return fail("incomplete Unicode escape");
+        const char *end = s.data() + i + 4;
+        const auto parsed = std::from_chars(s.data() + i, end, cp, 16);
+        if (parsed.ec != std::errc() || parsed.ptr != end)
+            return fail("bad Unicode escape");
+        i += 4;
+        return true;
+    }
     bool str(std::string &out)
     {
         if (i >= s.size() || s[i] != '"')
@@ -264,10 +276,23 @@ struct Parser
                 break;
             case 'u':
             {
-                if (i + 4 > s.size())
-                    return fail("bad \\u escape");
-                unsigned cp = static_cast<unsigned>(std::stoul(s.substr(i, 4), nullptr, 16));
-                i += 4;
+                unsigned cp = 0;
+                if (!hex4(cp))
+                    return false;
+                if (cp >= 0xD800 && cp <= 0xDBFF)
+                {
+                    if (s.compare(i, 2, "\\u") != 0)
+                        return fail("missing low surrogate");
+                    i += 2;
+                    unsigned low = 0;
+                    if (!hex4(low))
+                        return false;
+                    if (low < 0xDC00 || low > 0xDFFF)
+                        return fail("bad low surrogate");
+                    cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
+                }
+                else if (cp >= 0xDC00 && cp <= 0xDFFF)
+                    return fail("unexpected low surrogate");
                 if (cp < 0x80)
                     out += static_cast<char>(cp);
                 else if (cp < 0x800)
@@ -275,9 +300,16 @@ struct Parser
                     out += static_cast<char>(0xC0 | (cp >> 6));
                     out += static_cast<char>(0x80 | (cp & 0x3F));
                 }
-                else
+                else if (cp < 0x10000)
                 {
                     out += static_cast<char>(0xE0 | (cp >> 12));
+                    out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+                    out += static_cast<char>(0x80 | (cp & 0x3F));
+                }
+                else
+                {
+                    out += static_cast<char>(0xF0 | (cp >> 18));
+                    out += static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
                     out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
                     out += static_cast<char>(0x80 | (cp & 0x3F));
                 }
@@ -390,22 +422,42 @@ struct Parser
             v.kind = Json::Null;
             return lit("null");
         }
-        std::size_t start = i;
+        return number(v);
+    }
+    bool digits()
+    {
+        const std::size_t start = i;
+        while (i < s.size() && s[i] >= '0' && s[i] <= '9')
+            ++i;
+        return i != start;
+    }
+    bool number(Json &v)
+    {
+        const std::size_t start = i;
         if (s[i] == '-')
             ++i;
-        while (i < s.size() && (std::isdigit(static_cast<unsigned char>(s[i])) || s[i] == '.' ||
-                                s[i] == 'e' || s[i] == 'E' || s[i] == '+' || s[i] == '-'))
+        if (i < s.size() && s[i] == '0')
             ++i;
-        if (start == i)
-            return fail("unexpected character");
-        try
+        else if (!digits())
+            return fail("expected number");
+        if (i < s.size() && s[i] == '.')
         {
-            v.num = std::stod(s.substr(start, i - start));
+            ++i;
+            if (!digits())
+                return fail("expected fraction digits");
         }
-        catch (...)
+        if (i < s.size() && (s[i] == 'e' || s[i] == 'E'))
         {
+            ++i;
+            if (i < s.size() && (s[i] == '+' || s[i] == '-'))
+                ++i;
+            if (!digits())
+                return fail("expected exponent digits");
+        }
+        const char *end = s.data() + i;
+        const auto parsed = std::from_chars(s.data() + start, end, v.num);
+        if (parsed.ec != std::errc() || parsed.ptr != end)
             return fail("bad number");
-        }
         v.kind = Json::Number;
         return true;
     }
@@ -520,6 +572,7 @@ std::string make_request(const KernelKey &k, const std::string &source_path,
                          const std::string &cache_dir)
 {
     std::ostringstream o;
+    o.imbue(std::locale::classic());
     o << "{\"protocol\":" << json_quote(COMPILE_PROTOCOL)
       << ",\"key\":{\"kernel\":" << json_quote(k.kernel) << ",\"signature\":[";
     const auto sig = split_signature(k.signature);
@@ -570,6 +623,7 @@ bool key_text_from_json(const Json &key, std::string &text, std::string &why)
         return false;
     }
     std::ostringstream o;
+    o.imbue(std::locale::classic());
     o << "kernel=" << *kernel << ";sig=";
     for (std::size_t i = 0; i < sig->arr.size(); ++i)
     {

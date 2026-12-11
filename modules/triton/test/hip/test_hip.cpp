@@ -800,6 +800,30 @@ static void runtimeChecks(hipStream_t stream)
     tr::resize(src.view(), a.view(), {63, 47}, cv::INTER_AREA, 0,
                reinterpret_cast<std::uintptr_t>(stream));
     HIPOK(hipStreamEndCapture(stream, &graph));
+    // DTK can aggregate dispatches into vendor-specific graph nodes.
+    // The replay checks below determine correctness independently of node type.
+    std::size_t nodeCount = 0;
+    if (hipGraphGetNodes(graph, nullptr, &nodeCount) == hipSuccess)
+    {
+        std::vector<hipGraphNode_t> nodes(nodeCount);
+        if (nodeCount && hipGraphGetNodes(graph, nodes.data(), &nodeCount) == hipSuccess)
+        {
+            std::printf("Default HIP graph node types:");
+            for (std::size_t i = 0; i < nodeCount; ++i)
+            {
+                hipGraphNodeType type;
+                if (hipGraphNodeGetType(nodes[i], &type) == hipSuccess)
+                    std::printf(" %d", static_cast<int>(type));
+                else
+                    std::printf(" unknown");
+            }
+            std::printf("\n");
+        }
+        else
+            std::printf("Default HIP graph node inventory unavailable (count=%zu)\n", nodeCount);
+    }
+    else
+        std::printf("Default HIP graph node inventory unavailable\n");
     HIPOK(hipGraphInstantiate(&executable, graph, nullptr, nullptr, 0));
     const auto survivor = detail::runtimeStats();
     bool independent = survivor.graph_table_bytes > before.graph_table_bytes;

@@ -25,6 +25,7 @@
 #include <climits>
 #include <cmath>
 #include <cstring>
+#include <locale>
 #include <sstream>
 // The tables below are cvRound() of a softfloat/softdouble evaluation, and the CPU builds them
 // the same way. Using the same primitives is the only way the two agree: a std::pow/lrint build
@@ -1283,6 +1284,7 @@ std::string constexprs_text(const Normalized &n)
 {
     const CodeSpec &s = *n.spec;
     std::ostringstream o;
+    o.imbue(std::locale::classic());
     o << "BLOCK=" << block_size(n) << ",BLUE=" << s.blue << ",DCN=" << s.dcn << ",GB=" << s.gb
       << ",I0=" << s.perm[0] << ",I1=" << s.perm[1] << ",I2=" << s.perm[2] << ",I3=" << s.perm[3]
       << ",HR=" << s.hrange << ",INV=" << (s.inverse ? 1 : 0) << ",OP=" << static_cast<int>(s.op)

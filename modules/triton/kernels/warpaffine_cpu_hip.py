@@ -1,11 +1,11 @@
 # Generated HIP warpaffine kernels; regenerate with tools/make_kernels_cpu_hip.py.
-# source_sha256: ec17e73ef420aab262719301870f62d34d62adc64189b44f50d271d5eec4c163
+# source_sha256: df6ce264dd5093cc0b46f4dbdb0b281e5db209269109d413fae206f8cee76a3a
 # This file is part of OpenCV project.
 # It is subject to the license terms in the LICENSE file found in the top-level directory
 # of this distribution and at http://opencv.org/license.html.
 # Copyright 2026, The FlagOS Contributors.
 #
-# GPU affine sampling with the selected OpenCV CPU coordinate and rounding rules.
+# Fixed GPU affine sampling and rounding, with fused multiply-add for coordinates.
 # The cpu prefix describes the arithmetic, not where execution takes place.
 # M maps destination pixels to source coordinates after host-side inversion if needed.
 # Row strides count typed elements; border indices are source pixel indices.

@@ -4,7 +4,7 @@
 
 // Copyright 2026, The FlagOS Contributors.
 // Warmed public-call timing with optional same-device native CUDA comparisons.
-// The selected CPU reference and cv::cuda::warpAffine use different sampling
+// The Triton kernel and cv::cuda::warpAffine use different sampling
 // arithmetic; timing ratios do not imply numerical equivalence.
 // Compilation, first load and output allocation occur before the timed cycle. Per-submission
 // table preparation, upload and temporary allocations remain in the cycle.

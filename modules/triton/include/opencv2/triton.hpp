@@ -138,8 +138,9 @@ void cvtColorForPython(const cuda::GpuMat &src, CV_OUT cuda::GpuMat &dst, int co
  * BORDER_TRANSPARENT preserves wholly outside pixels. For LINEAR/AREA, each
  * outside tap contributes the previous destination value with its original
  * weight. Supply initialized dst; borderValue does not initialize it.
- * Numerical behavior uses a selected CPU sampling path and can differ from a
- * natural-width cv::warpAffine call. See @ref tutorial_triton_warpaffine.
+ * Numerical behavior follows fixed sampling and rounding rules, including
+ * fused multiply-add for affine coordinates. CPU comparisons are compatibility
+ * diagnostics. See @ref tutorial_triton_warpaffine.
  *
  * @param src Source GpuMat.
  * @param dst Destination GpuMat; allocated if needed, otherwise reused. Must not overlap src.

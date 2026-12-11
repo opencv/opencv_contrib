@@ -9,6 +9,7 @@
 #include "../../src/runtime/compile_protocol.hpp"
 #include <cmath>
 #include <limits>
+#include <locale>
 #include <stdexcept>
 #include <string>
 #include <set>
@@ -178,6 +179,7 @@ inline std::string executionJson(const Request &r)
 {
     using cv_triton_runtime::json_quote;
     std::ostringstream out;
+    out.imbue(std::locale::classic());
     out << std::setprecision(17) << "{\"op\":" << json_quote(r.op) << ",\"src_h\":" << r.rows
         << ",\"src_w\":" << r.cols << ",\"dst_h\":" << r.height << ",\"dst_w\":" << r.width
         << ",\"channels\":" << r.channels << ",\"dtype\":" << json_quote(r.dtype)

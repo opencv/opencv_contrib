@@ -3,7 +3,7 @@
 # of this distribution and at http://opencv.org/license.html.
 # Copyright 2026, The FlagOS Contributors.
 #
-# GPU affine sampling with the selected OpenCV CPU coordinate and rounding rules.
+# Fixed GPU affine sampling and rounding, with fused multiply-add for coordinates.
 # The cpu prefix describes the arithmetic, not where execution takes place.
 # M maps destination pixels to source coordinates after host-side inversion if needed.
 # Row strides count typed elements; border indices are source pixel indices.
