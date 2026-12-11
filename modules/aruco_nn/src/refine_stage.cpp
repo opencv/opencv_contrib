@@ -36,7 +36,7 @@ void classicRefine(const Mat& gray, const std::vector<Box>& boxes,
             Point2f mc(0, 0);
             for (const auto& p : corners[k]) mc += p;
             mc *= 0.25f;
-            const float side = norm(corners[k][1] - corners[k][0]);
+            const float side = static_cast<float>(norm(corners[k][1] - corners[k][0]));
             NeuralHit h;
             h.id = ids[k];
             h.dictIndex = k < dictIdx.size() ? dictIdx[k] : 0;
