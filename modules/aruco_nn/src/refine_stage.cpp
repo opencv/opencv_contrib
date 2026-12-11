@@ -61,7 +61,7 @@ void classicRefine(const Mat& gray, const std::vector<Box>& boxes,
                 Point2f mc(0, 0);
                 for (const auto& p : near[k].quad) mc += p;
                 mc *= 0.25f;
-                const float d = norm(mc - c);
+                const float d = static_cast<float>(norm(mc - c));
                 if (d < bd) { bd = d; best = k; }
             }
             hits.push_back(near[best]);
