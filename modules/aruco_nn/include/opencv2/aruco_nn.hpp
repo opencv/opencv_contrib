@@ -1,0 +1,139 @@
+// This file is part of OpenCV project.
+// It is subject to the license terms in the LICENSE file found in the top-level directory
+// of this distribution and at http://opencv.org/license.html.
+
+#ifndef OPENCV_ARUCO_NN_HPP
+#define OPENCV_ARUCO_NN_HPP
+
+#include <vector>
+
+#include <opencv2/core.hpp>
+#include <opencv2/objdetect/aruco_detector.hpp>
+#include <opencv2/objdetect/aruco_dictionary.hpp>
+
+namespace cv {
+namespace aruco_nn {
+
+using cv::aruco::DetectorParameters;
+using cv::aruco::Dictionary;
+
+/** @brief Parameters of the neural ArUco pipeline.
+
+The pipeline is: YuNet detector proposals -> neural corner heatmaps -> closed-set
+neural decoder, followed by an optional classic `ArucoDetector` pass over the same
+proposal ROIs whose detections are merged in (classic primary). All thresholds and
+routing sizes are public; there are no named presets.
+ */
+struct CV_EXPORTS_W_SIMPLE ArucoNNParams
+{
+    CV_PROP_RW float scoreThreshold;          //!< proposal score threshold (default 0.03)
+    CV_PROP_RW std::vector<float> levelThresholds; //!< per-stride score gates (default {0.1, 0.3, 0.3})
+    CV_PROP_RW float nmsThreshold;            //!< proposal NMS threshold (default 0.45)
+    CV_PROP_RW int fullImageSize;             //!< long side of the full detection pass (default 1280)
+    CV_PROP_RW int smallFullSize;             //!< long side for images with area <= smallMaxArea (default 960)
+    CV_PROP_RW int smallMaxArea;              //!< area threshold for smallFullSize (default 2 MP)
+    CV_PROP_RW int extraImageSize;            //!< extra low-contrast pass long side, 0 disables (default 400)
+    CV_PROP_RW int tileImageSize;             //!< tile long side, 0 disables tiling (default 0)
+    CV_PROP_RW float tileScoreThreshold;      //!< tile score threshold (default 0.01)
+    CV_PROP_RW std::vector<float> tileLevelThresholds; //!< per-stride tile gates (default {0.05, 0.1, 0.1})
+    CV_PROP_RW float tileOverlap;             //!< tile overlap ratio (default 0.2)
+    CV_PROP_RW int cornerFastMinBoxes;        //!< use peak corners when the frame has at least this many boxes (default 1)
+    CV_PROP_RW float decodeHammingGate;       //!< normalized Hamming gate of the neural decoder (default 0.15)
+    CV_PROP_RW int decodeCrop;                //!< decoder warp size fed to the size head, 32 or 64 (default 32)
+    CV_PROP_RW float decodeBorderMin;         //!< minimum dark border ratio, 0 disables (default 0)
+    CV_PROP_RW bool decodeDual;               //!< decode every box from two warps and keep the better one (default true)
+    CV_PROP_RW bool exactBitsForSmall;        //!< sizes 4 and 5 require exact bits (default true)
+    CV_PROP_RW bool classicRefine;            //!< merge classic ROI detections and corners (default true)
+    CV_PROP_RW double classicRoiExpand;       //!< classic ROI expansion per side (default 0.25)
+    CV_PROP_RW float classicAssoc;            //!< classic/neural association radius in marker sides (default 0.35)
+    CV_PROP_RW DetectorParameters detectorParams; //!< base classic parameters used by classicRefine
+
+    ArucoNNParams();
+};
+
+/** @brief Neural ArUco marker detector (YuNet proposals + neural corners/decoder).
+
+The detector localizes markers with a small single-class YuNet model, refines the
+four corners with a 64x64 heatmap regressor and decodes ids with a closed-set
+neural decoder restricted to the caller-declared dictionaries. An optional classic
+`cv::aruco::ArucoDetector` pass over the same proposal ROIs (classicRefine, default
+on) supplies exact classic corners and a second decoding opinion; where it
+succeeds, the returned corners are classic-accurate, otherwise the neural corners
+are used. The classic `cv::aruco` module and its defaults are untouched.
+
+@note The class does not change the global thread count of the process; frame-level
+parallelism is left to the caller, and `cv::dnn` uses the current OpenCV thread
+count.
+ */
+class CV_EXPORTS_W ArucoDetectorYN : public Algorithm
+{
+public:
+    /** @brief Creates the pipeline.
+     * @param detectorModel path to the YuNet proposal ONNX model
+     * @param cornerModel path to the 64x64 heatmap corner ONNX model
+     * @param decoderModel path to the closed-set decoder ONNX model
+     * @param dictionary dictionary whitelist (single dictionary)
+     * @param params pipeline parameters
+     */
+    CV_WRAP static Ptr<ArucoDetectorYN> create(CV_WRAP_FILE_PATH const String& detectorModel,
+                                               CV_WRAP_FILE_PATH const String& cornerModel,
+                                               CV_WRAP_FILE_PATH const String& decoderModel,
+                                               const Dictionary& dictionary,
+                                               const ArucoNNParams& params = ArucoNNParams());
+
+    /** @overload */
+    CV_WRAP static Ptr<ArucoDetectorYN> create(CV_WRAP_FILE_PATH const String& detectorModel,
+                                               CV_WRAP_FILE_PATH const String& cornerModel,
+                                               CV_WRAP_FILE_PATH const String& decoderModel,
+                                               const std::vector<Dictionary>& dictionaries,
+                                               const ArucoNNParams& params = ArucoNNParams());
+
+    /** @brief Detects markers using the first configured dictionary.
+     *
+     * @param image input image (CV_8UC1 or CV_8UC3)
+     * @param corners detected marker corners (N x 4, CV_32FC2), top-left first, clockwise
+     * @param ids detected marker ids (N x 1, CV_32SC1)
+     * @param rejectedImgPoints proposal quads that were not decoded or touch the border
+     */
+    CV_WRAP virtual void detectMarkers(InputArray image, OutputArrayOfArrays corners,
+                                       OutputArray ids,
+                                       OutputArrayOfArrays rejectedImgPoints = noArray()) = 0;
+
+    /** @brief Detects markers across all configured dictionaries.
+     * @param dictIndices dictionary index for every detected marker
+     */
+    CV_WRAP virtual void detectMarkersMultiDict(InputArray image, OutputArrayOfArrays corners,
+                                                OutputArray ids,
+                                                OutputArrayOfArrays rejectedImgPoints = noArray(),
+                                                OutputArray dictIndices = noArray()) = 0;
+
+    /** @brief Detects markers and reports a confidence in [0, 1].
+     *
+     * Neural decodes report `1 - normalized Hamming distance`; markers that came
+     * from the classicRefine pass report the classic decoder confidence when
+     * available.
+     */
+    CV_WRAP virtual void detectMarkersWithConfidence(InputArray image,
+                                                    OutputArrayOfArrays corners,
+                                                    OutputArray ids,
+                                                    OutputArray markersConfidence,
+                                                    OutputArrayOfArrays rejectedImgPoints = noArray()) = 0;
+
+    CV_WRAP virtual std::vector<Dictionary> getDictionaries() const = 0;
+
+    /** @brief Replaces the dictionary whitelist and rebuilds the codebook. Empty input throws. */
+    CV_WRAP virtual void setDictionaries(const std::vector<Dictionary>& dictionaries) = 0;
+
+    CV_WRAP virtual const DetectorParameters& getDetectorParameters() const = 0;
+    CV_WRAP virtual void setDetectorParameters(const DetectorParameters& detectorParameters) = 0;
+
+    CV_WRAP virtual ArucoNNParams getParams() const = 0;
+    CV_WRAP virtual void setParams(const ArucoNNParams& params) = 0;
+};
+
+//! @}
+
+}  // namespace aruco_nn
+}  // namespace cv
+
+#endif

@@ -1,0 +1,7 @@
+The model weights and demo code in this directory are distributed under the
+Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0).
+
+Attribution: the weights were trained in part on the FlyingArUco v2 dataset
+(DeepArUco++ release, CC-BY-4.0, DOI 10.5281/zenodo.14053985). Redistributions
+of the weights should retain this attribution. Isaac Sim renders use NVIDIA
+assets for rendering only; no NVIDIA assets are redistributed.
