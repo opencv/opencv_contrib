@@ -1,0 +1,231 @@
+// This file is part of OpenCV project.
+// It is subject to the license terms in the LICENSE file found in the top-level directory
+// of this distribution and at http://opencv.org/license.html.
+
+#include "test_precomp.hpp"
+
+namespace opencv_test { namespace {
+
+#ifdef HAVE_OPENCV_DNN
+
+using namespace cv::aruco;
+using namespace cv::aruco_nn;
+
+static String modelPath(const char* name)
+{
+    String p = findDataFile(String("dnn/onnx/models/") + name, false);
+    if (p.empty())
+        throw SkipTestException(String(name) + " is not found in testdata");
+    return p;
+}
+
+static Ptr<ArucoDetectorYN> makeDetector(const std::vector<Dictionary>& dicts,
+                                         const ArucoNNParams& params = ArucoNNParams())
+{
+    return ArucoDetectorYN::create(modelPath("aruco_yunet_w32.onnx"),
+                                   modelPath("aruco_corner_hm_int8.onnx"),
+                                   modelPath("aruco_decoder_md64.onnx"),
+                                   dicts, params);
+}
+
+static void pasteMarker(Mat& canvas, const Dictionary& dict, int id,
+                        Point topLeft, int side)
+{
+    Mat marker;
+    generateImageMarker(dict, id, side, marker, 1);
+    Mat roi = canvas(Rect(topLeft.x, topLeft.y, side, side));
+    cvtColor(marker, roi, COLOR_GRAY2BGR);
+}
+
+static void expectCorner(const Point2f& got, Point2f want, float tol)
+{
+    EXPECT_LE(cv::norm(got - want), tol) << "got " << got << " want " << want;
+}
+
+TEST(ArucoDetectorYN, detect_two_markers_same_id)
+{
+    Ptr<ArucoDetectorYN> det = makeDetector({getPredefinedDictionary(DICT_4X4_50)});
+
+    Mat canvas(600, 900, CV_8UC3, Scalar::all(255));
+    const Dictionary dict = getPredefinedDictionary(DICT_4X4_50);
+    pasteMarker(canvas, dict, 7, Point(80, 80), 140);
+    pasteMarker(canvas, dict, 7, Point(620, 330), 140);
+
+    std::vector<std::vector<Point2f>> corners;
+    std::vector<int> ids;
+    det->detectMarkers(canvas, corners, ids);
+
+    ASSERT_EQ(2u, ids.size());
+    EXPECT_EQ(7, ids[0]);
+    EXPECT_EQ(7, ids[1]);
+
+    int iA = -1, iB = -1;
+    for (size_t i = 0; i < corners.size(); ++i) {
+        if (cv::norm(corners[i][0] - Point2f(80, 80)) < 5.f) iA = (int)i;
+        if (cv::norm(corners[i][0] - Point2f(620, 330)) < 5.f) iB = (int)i;
+    }
+    ASSERT_GE(iA, 0) << "first marker not found at (80,80)";
+    ASSERT_GE(iB, 0) << "second marker not found at (620,330)";
+    expectCorner(corners[iA][0], Point2f(80, 80), 4.f);
+    expectCorner(corners[iA][1], Point2f(219, 80), 4.f);
+    expectCorner(corners[iA][2], Point2f(219, 219), 4.f);
+    expectCorner(corners[iA][3], Point2f(80, 219), 4.f);
+    expectCorner(corners[iB][0], Point2f(620, 330), 4.f);
+}
+
+TEST(ArucoDetectorYN, gray_input_matches_color)
+{
+    Ptr<ArucoDetectorYN> det = makeDetector({getPredefinedDictionary(DICT_4X4_50)});
+
+    Mat canvas(600, 900, CV_8UC3, Scalar::all(255));
+    const Dictionary dict = getPredefinedDictionary(DICT_4X4_50);
+    pasteMarker(canvas, dict, 7, Point(80, 80), 140);
+    pasteMarker(canvas, dict, 7, Point(620, 330), 140);
+    Mat gray;
+    cvtColor(canvas, gray, COLOR_BGR2GRAY);
+
+    std::vector<std::vector<Point2f>> cornersColor, cornersGray;
+    std::vector<int> idsColor, idsGray;
+    det->detectMarkers(canvas, cornersColor, idsColor);
+    det->detectMarkers(gray, cornersGray, idsGray);
+
+    EXPECT_EQ(idsColor, idsGray);
+    ASSERT_EQ(cornersColor.size(), cornersGray.size());
+    for (size_t i = 0; i < cornersColor.size(); ++i)
+        for (int k = 0; k < 4; ++k)
+            expectCorner(cornersGray[i][k], cornersColor[i][k], 1e-3f);
+}
+
+TEST(ArucoDetectorYN, empty_and_degenerate_inputs)
+{
+    Ptr<ArucoDetectorYN> det = makeDetector({getPredefinedDictionary(DICT_4X4_50)});
+
+    std::vector<std::vector<Point2f>> corners;
+    std::vector<int> ids;
+    det->detectMarkers(Mat(), corners, ids);
+    EXPECT_TRUE(ids.empty());
+
+    Mat blank(480, 640, CV_8UC3, Scalar::all(127));
+    det->detectMarkers(blank, corners, ids);
+    EXPECT_TRUE(ids.empty());
+
+    Mat bad(100, 100, CV_16UC3, Scalar::all(0));
+    EXPECT_THROW(det->detectMarkers(bad, corners, ids), cv::Exception);
+}
+
+TEST(ArucoDetectorYN, multi_dictionary_indices)
+{
+    Ptr<ArucoDetectorYN> det = makeDetector(
+        {getPredefinedDictionary(DICT_4X4_50), getPredefinedDictionary(DICT_5X5_50)});
+
+    Mat canvas(600, 900, CV_8UC3, Scalar::all(255));
+    pasteMarker(canvas, getPredefinedDictionary(DICT_4X4_50), 7, Point(80, 80), 140);
+    pasteMarker(canvas, getPredefinedDictionary(DICT_5X5_50), 3, Point(620, 330), 140);
+
+    std::vector<std::vector<Point2f>> corners;
+    std::vector<int> ids, dictIndices;
+    det->detectMarkersMultiDict(canvas, corners, ids, noArray(), dictIndices);
+
+    ASSERT_EQ(2u, ids.size());
+    ASSERT_EQ(ids.size(), dictIndices.size());
+    std::map<int, int> dictOf;
+    for (size_t i = 0; i < ids.size(); ++i) dictOf[ids[i]] = dictIndices[i];
+    EXPECT_EQ(0, dictOf[7]);
+    EXPECT_EQ(1, dictOf[3]);
+}
+
+TEST(ArucoDetectorYN, classic_refine_corners)
+{
+    ArucoNNParams params;
+    params.classicRefine = true;
+    Ptr<ArucoDetectorYN> det = makeDetector({getPredefinedDictionary(DICT_4X4_50)}, params);
+
+    Mat canvas(400, 600, CV_8UC3, Scalar::all(255));
+    pasteMarker(canvas, getPredefinedDictionary(DICT_4X4_50), 7, Point(100, 100), 140);
+    std::vector<std::vector<Point2f>> corners;
+    std::vector<int> ids;
+    det->detectMarkers(canvas, corners, ids);
+    ASSERT_EQ(1u, ids.size());
+    expectCorner(corners[0][0], Point2f(100, 100), 1.5f);
+    expectCorner(corners[0][2], Point2f(239, 239), 1.5f);
+}
+
+TEST(ArucoDetectorYN, neural_only_detects)
+{
+    ArucoNNParams params;
+    params.classicRefine = false;
+    Ptr<ArucoDetectorYN> det = makeDetector({getPredefinedDictionary(DICT_4X4_50)}, params);
+
+    Mat canvas(400, 600, CV_8UC3, Scalar::all(255));
+    pasteMarker(canvas, getPredefinedDictionary(DICT_4X4_50), 7, Point(100, 100), 140);
+    std::vector<std::vector<Point2f>> corners;
+    std::vector<int> ids;
+    det->detectMarkers(canvas, corners, ids);
+    ASSERT_EQ(1u, ids.size());
+    EXPECT_EQ(7, ids[0]);
+    expectCorner(corners[0][0], Point2f(100, 100), 10.f);
+}
+
+TEST(ArucoDetectorYN, set_dictionaries_and_params)
+{
+    const Dictionary dict4 = getPredefinedDictionary(DICT_4X4_50);
+    Ptr<ArucoDetectorYN> det = makeDetector({dict4});
+
+    Mat canvas(400, 600, CV_8UC3, Scalar::all(255));
+    pasteMarker(canvas, dict4, 7, Point(100, 100), 140);
+    std::vector<std::vector<Point2f>> corners;
+    std::vector<int> ids;
+    det->detectMarkers(canvas, corners, ids);
+    ASSERT_EQ(1u, ids.size());
+
+    det->setDictionaries({getPredefinedDictionary(DICT_5X5_50)});
+    ASSERT_EQ(1u, det->getDictionaries().size());
+    EXPECT_EQ(5, det->getDictionaries()[0].markerSize);
+    corners.clear(); ids.clear();
+    det->detectMarkers(canvas, corners, ids);
+    EXPECT_TRUE(ids.empty());
+
+    det->setDictionaries({dict4});
+    corners.clear(); ids.clear();
+    det->detectMarkers(canvas, corners, ids);
+    ASSERT_EQ(1u, ids.size());
+
+    ArucoNNParams params = det->getParams();
+    EXPECT_EQ(1280, params.fullImageSize);
+    EXPECT_EQ(960, params.smallFullSize);
+    EXPECT_EQ(400, params.extraImageSize);
+    EXPECT_EQ(0, params.tileImageSize);
+    params.decodeDual = false;
+    det->setParams(params);
+    EXPECT_FALSE(det->getParams().decodeDual);
+    corners.clear(); ids.clear();
+    det->detectMarkers(canvas, corners, ids);
+    ASSERT_EQ(1u, ids.size());
+
+    DetectorParameters dp = det->getDetectorParameters();
+    dp.cornerRefinementMethod = CORNER_REFINE_SUBPIX;
+    det->setDetectorParameters(dp);
+    EXPECT_EQ(int(CORNER_REFINE_SUBPIX),
+              int(det->getDetectorParameters().cornerRefinementMethod));
+
+    EXPECT_THROW(det->setDictionaries(std::vector<Dictionary>()), cv::Exception);
+}
+
+TEST(ArucoDetectorYN, detect_with_confidence)
+{
+    Ptr<ArucoDetectorYN> det = makeDetector({getPredefinedDictionary(DICT_4X4_50)});
+    Mat canvas(400, 600, CV_8UC3, Scalar::all(255));
+    pasteMarker(canvas, getPredefinedDictionary(DICT_4X4_50), 7, Point(100, 100), 140);
+    std::vector<std::vector<Point2f>> corners;
+    std::vector<int> ids;
+    std::vector<float> confidence;
+    det->detectMarkersWithConfidence(canvas, corners, ids, confidence);
+    ASSERT_EQ(1u, ids.size());
+    ASSERT_EQ(ids.size(), confidence.size());
+    EXPECT_GE(confidence[0], 0.f);
+    EXPECT_LE(confidence[0], 1.f);
+}
+
+#endif  // HAVE_OPENCV_DNN
+
+}}  // namespace
