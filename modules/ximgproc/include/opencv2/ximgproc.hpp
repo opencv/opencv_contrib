@@ -63,7 +63,7 @@
 #include "ximgproc/color_match.hpp"
 #include "ximgproc/radon_transform.hpp"
 #include "ximgproc/find_ellipses.hpp"
-
+#include "ximgproc/morpho_attribute_filters.hpp"
 
 /**
 @defgroup ximgproc Extended Image Processing
@@ -140,6 +140,14 @@
 
     The size of the original image is required for compatibility with the imgproc functions when the boundary handling requires that pixel outside the image boundary are
     "on".
+
+    @defgroup ximgproc_connected_operators_morphology Morphological connected operators
+
+    In Mathematical Morphology, connected operators are image filters that work by merging adjacent flat zones (connected regions of constant intensity)
+    without creating new edges or shifting existing contours.
+    Unlike classical morphological filters that use a rigid structuring element to carve or expand shapes,
+    connected operators respect the image's natural regions and keep boundaries sharp.
+    Exemples of connected operators are attribute filters, opening and closing by recontruction and levelings.
 @}
 */
 
