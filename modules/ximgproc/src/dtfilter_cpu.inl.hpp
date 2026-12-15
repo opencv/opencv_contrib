@@ -462,7 +462,7 @@ struct RFPassHelper<Vec<float, 1>, float>
         float* cur        = reinterpret_cast<float*>(curRow);
         const float* prev = reinterpret_cast<const float*>(prevRow);
         int j = rcols.start;
-    #if CV_SIMD
+    #if (CV_SIMD || CV_SIMD_SCALABLE)
         const int step    = VTraits<v_float32>::vlanes();
         const int simdEnd = rcols.start + ((rcols.end - rcols.start) / step) * step;
         for (; j < simdEnd; j += step)
@@ -470,7 +470,7 @@ struct RFPassHelper<Vec<float, 1>, float>
             v_float32 vcur  = vx_load(cur  + j);
             v_float32 vprev = vx_load(prev + j);
             v_float32 vad   = vx_load(adRow + j);
-            v_store(cur + j, v_muladd(vad, v_sub(vprev, vcur), vcur));
+            v_store(cur + j, v_add(vcur, v_mul(vad, v_sub(vprev, vcur))));
         }
         vx_cleanup();
     #endif
