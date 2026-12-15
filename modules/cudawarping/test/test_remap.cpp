@@ -287,5 +287,89 @@ INSTANTIATE_TEST_CASE_P(CUDA_RemapRelative, RemapRelative, testing::Combine(
         testing::Values(Interpolation(cv::INTER_NEAREST), Interpolation(cv::INTER_LINEAR), Interpolation(cv::INTER_CUBIC)),
         testing::Values(BorderType(cv::BORDER_REFLECT101), BorderType(cv::BORDER_REPLICATE), BorderType(cv::BORDER_CONSTANT))));
 
+struct RemapCubicExtremeCoords : testing::TestWithParam<cv::cuda::DeviceInfo>
+{
+    cv::cuda::DeviceInfo devInfo;
+
+    virtual void SetUp()
+    {
+        devInfo = GetParam();
+        cv::cuda::setDevice(devInfo.deviceID());
+    }
+};
+
+CUDA_TEST_P(RemapCubicExtremeCoords, HugeInfNaN)
+{
+    cv::Mat src(3, 5, CV_32FC1);
+    for (int y = 0; y < src.rows; ++y)
+    {
+        for (int x = 0; x < src.cols; ++x)
+        {
+            src.at<float>(y, x) = static_cast<float>(10 * y + x + 1);
+        }
+    }
+
+    const float inf = std::numeric_limits<float>::infinity();
+    const float qnan = std::numeric_limits<float>::quiet_NaN();
+    struct SampleCase
+    {
+        float x;
+        float y;
+        float expConst;
+        float expRepl;
+        float expWrap;
+    };
+    const SampleCase cases[] = {
+        { 16777216.0f,   1.0f, 42.f, 15.f, 12.f},
+        { 1073741760.0f, 1.0f, 42.f, 15.f, 11.f},
+        { 1073741824.0f, 1.0f, 42.f, 15.f, 15.f},
+        { 1073741952.0f, 1.0f, 42.f, 15.f, 15.f},
+        {-1073741952.0f, 1.0f, 42.f, 11.f, 12.f},
+        { 2147483648.0f, 1.0f, 42.f, 15.f, 15.f},
+        { inf,           1.0f, 42.f, 15.f, 15.f},
+        {-inf,           1.0f, 42.f, 11.f, 12.f},
+        { 2.0f,          inf,  42.f, 23.f, 13.f},
+        { 2.0f,         -inf,  42.f,  3.f, 23.f},
+        { qnan,          inf,   0.f,  0.f,  0.f},
+        { inf,           qnan,  0.f,  0.f,  0.f},
+        { qnan,          1.0f,  0.f,  0.f,  0.f},
+        { 2.0f,          qnan,  0.f,  0.f,  0.f}
+    };
+    const int n = static_cast<int>(sizeof(cases) / sizeof(cases[0]));
+
+    cv::Mat mapX(1, n, CV_32FC1), mapY(1, n, CV_32FC1);
+    for (int k = 0; k < n; ++k)
+    {
+        mapX.at<float>(0, k) = cases[k].x;
+        mapY.at<float>(0, k) = cases[k].y;
+    }
+
+    cv::cuda::GpuMat dSrc(src), dMapX(mapX), dMapY(mapY), dDst;
+    cv::Mat actual;
+
+    cv::cuda::remap(dSrc, dDst, dMapX, dMapY, cv::INTER_CUBIC, cv::BORDER_CONSTANT, cv::Scalar::all(42.0));
+    dDst.download(actual);
+    ASSERT_EQ(CV_32FC1, actual.type());
+    ASSERT_EQ(cv::Size(n, 1), actual.size());
+    for (int k = 0; k < n; ++k)
+        EXPECT_EQ(cases[k].expConst, actual.at<float>(0, k)) << "CONSTANT sample " << k;
+
+    cv::cuda::remap(dSrc, dDst, dMapX, dMapY, cv::INTER_CUBIC, cv::BORDER_REPLICATE);
+    dDst.download(actual);
+    ASSERT_EQ(CV_32FC1, actual.type());
+    ASSERT_EQ(cv::Size(n, 1), actual.size());
+    for (int k = 0; k < n; ++k)
+        EXPECT_EQ(cases[k].expRepl, actual.at<float>(0, k)) << "REPLICATE sample " << k;
+
+    cv::cuda::remap(dSrc, dDst, dMapX, dMapY, cv::INTER_CUBIC, cv::BORDER_WRAP);
+    dDst.download(actual);
+    ASSERT_EQ(CV_32FC1, actual.type());
+    ASSERT_EQ(cv::Size(n, 1), actual.size());
+    for (int k = 0; k < n; ++k)
+        EXPECT_EQ(cases[k].expWrap, actual.at<float>(0, k)) << "WRAP sample " << k;
+}
+
+INSTANTIATE_TEST_CASE_P(CUDA_Warping, RemapCubicExtremeCoords, ALL_DEVICES);
+
 }} // namespace
 #endif // HAVE_CUDA
