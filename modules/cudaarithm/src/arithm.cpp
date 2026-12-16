@@ -42,6 +42,16 @@
 
 #include "precomp.hpp"
 
+#if defined(HAVE_CUDA) && !defined(CUDA_DISABLER) && defined(HAVE_CUBLAS) && defined(CUDART_VERSION) && (CUDART_VERSION >= 12000)
+#  include <cstddef>
+#  include <cstdint>
+#  include <cstring>
+#  include <mutex>
+#  include <unordered_map>
+#  include <utility>
+#  include <vector>
+#endif
+
 using namespace cv;
 using namespace cv::cuda;
 
@@ -116,6 +126,450 @@ namespace
     }
 
     #define cublasSafeCall(expr)  ___cublasSafeCall(expr, __FILE__, __LINE__, CV_Func)
+
+#if defined(CUDART_VERSION) && (CUDART_VERSION >= 12000)
+    namespace
+    {
+        // Dynamic driver entry-point lookup (matches core/src/accel/gpu/backend.impl.hpp; libcuda is not linked).
+        static void* resolveCudaDriverEntryPoint(const char* symbol, unsigned int minVersion)
+        {
+            void* fn = nullptr;
+            cudaDriverEntryPointQueryResult status = cudaDriverEntryPointSymbolNotFound;
+#if CUDART_VERSION >= 12050
+            const cudaError_t err = cudaGetDriverEntryPointByVersion(symbol, &fn, minVersion, cudaEnableDefault, &status);
+#else
+            CV_UNUSED(minVersion);
+            const cudaError_t err = cudaGetDriverEntryPoint(symbol, &fn, cudaEnableDefault, &status);
+#endif
+            if (err != cudaSuccess || status != cudaDriverEntryPointSuccess)
+            {
+                (void)cudaGetLastError();
+                return nullptr;
+            }
+            return fn;
+        }
+
+        typedef CUresult (CUDAAPI *CuCtxGetDeviceFn)(CUdevice*);
+        typedef CUresult (CUDAAPI *CuCtxGetIdFn)(CUcontext, unsigned long long*);
+
+        static bool tryGetCurrentContextId(int dev, unsigned long long& outCtxId)
+        {
+            static const struct Procs {
+                CuCtxGetDeviceFn getDevice;
+                CuCtxGetIdFn getId;
+                Procs() : getDevice(nullptr), getId(nullptr)
+                {
+                    if (void* fn = resolveCudaDriverEntryPoint("cuCtxGetDevice", 2000u))
+                        std::memcpy(&getDevice, &fn, sizeof(getDevice));
+                    if (void* fn = resolveCudaDriverEntryPoint("cuCtxGetId", 12000u))
+                        std::memcpy(&getId, &fn, sizeof(getId));
+                }
+            }* procs = new Procs();
+
+            if (!procs->getDevice || !procs->getId)
+                return false;
+
+            CUdevice ctxDev = -1;
+            if (procs->getDevice(&ctxDev) != CUDA_SUCCESS || static_cast<int>(ctxDev) != dev)
+            {
+                // Ensure the runtime binds the current device's primary context and re-check.
+                if (cudaFree(nullptr) != cudaSuccess)
+                    (void)cudaGetLastError();
+                if (procs->getDevice(&ctxDev) != CUDA_SUCCESS || static_cast<int>(ctxDev) != dev)
+                    return false;
+            }
+            return procs->getId(nullptr, &outCtxId) == CUDA_SUCCESS;
+        }
+
+        static cublasHandle_t createCublasHandle()
+        {
+            cublasHandle_t handle = nullptr;
+            cublasSafeCall(cublasCreate_v2(&handle));
+            cublasStatus_t st = cublasSetPointerMode_v2(handle, CUBLAS_POINTER_MODE_HOST);
+            if (st != CUBLAS_STATUS_SUCCESS)
+            {
+                (void)cublasDestroy_v2(handle);
+                cublasSafeCall(st);
+            }
+            return handle;
+        }
+
+        class CublasHandlePool
+        {
+        public:
+            static const size_t kMaxHandlesPerCtx = 16;
+            static const size_t kMaxContexts = 16;
+
+            struct Lease
+            {
+                unsigned long long ctxId;
+                size_t slotIdx;
+                cublasHandle_t handle;
+                cudaEvent_t doneEvent;
+                bool pooled;
+
+                Lease() : ctxId(0), slotIdx(static_cast<size_t>(-1)), handle(nullptr), doneEvent(nullptr), pooled(false) {}
+            };
+
+            static CublasHandlePool& instance()
+            {
+                // Intentionally heap-allocated with process lifetime to avoid Windows DllMain
+                // loader-lock deadlocks and Linux atexit/libcublas teardown crashes.
+                static CublasHandlePool* pool = new CublasHandlePool();
+                return *pool;
+            }
+
+            Lease acquire(unsigned long long ctxId, unsigned long long streamId)
+            {
+                std::vector<std::pair<size_t, cudaEvent_t> > probeList;
+                std::vector<OverflowEntry> retiringToReap;
+
+                {
+                    std::lock_guard<std::mutex> lock(mtx_);
+                    ContextPool& ctx = getOrCreateContextLocked(ctxId);
+                    if (!ctx.retiring.empty())
+                        retiringToReap.swap(ctx.retiring);
+
+                    // Fast path: reuse an idle handle or one last used on the same unique stream ID.
+                    for (size_t i = 0; i < ctx.slots.size(); ++i)
+                    {
+                        Slot& s = ctx.slots[i];
+                        if (!s.inUse && (!s.hasPendingWork || s.lastStreamId == streamId))
+                        {
+                            s.inUse = true;
+                            Lease lease;
+                            lease.ctxId = ctxId;
+                            lease.slotIdx = i;
+                            lease.handle = s.handle;
+                            lease.doneEvent = s.doneEvent;
+                            lease.pooled = true;
+                            return lease;
+                        }
+                    }
+
+                    // Snapshot other-stream slots to probe outside mtx_ without removing them.
+                    probeList.reserve(ctx.slots.size());
+                    for (size_t i = 0; i < ctx.slots.size(); ++i)
+                    {
+                        if (!ctx.slots[i].inUse && ctx.slots[i].hasPendingWork)
+                            probeList.push_back(std::make_pair(i, ctx.slots[i].doneEvent));
+                    }
+                }
+
+                if (!retiringToReap.empty())
+                    reapRetiring(ctxId, retiringToReap);
+
+                for (size_t p = 0; p < probeList.size(); ++p)
+                {
+                    const cudaError_t q = cudaEventQuery(probeList[p].second);
+                    if (q != cudaSuccess)
+                    {
+                        (void)cudaGetLastError();
+                        continue;
+                    }
+
+                    std::lock_guard<std::mutex> lock(mtx_);
+                    std::unordered_map<unsigned long long, ContextPool>::iterator it = contexts_.find(ctxId);
+                    if (it == contexts_.end())
+                        break;
+                    const size_t idx = probeList[p].first;
+                    if (idx < it->second.slots.size() && !it->second.slots[idx].inUse)
+                    {
+                        Slot& s = it->second.slots[idx];
+                        s.inUse = true;
+                        s.hasPendingWork = false;
+                        Lease lease;
+                        lease.ctxId = ctxId;
+                        lease.slotIdx = idx;
+                        lease.handle = s.handle;
+                        lease.doneEvent = s.doneEvent;
+                        lease.pooled = true;
+                        return lease;
+                    }
+                }
+
+                // No ready cached handle: create one outside mtx_.
+                cublasHandle_t handle = createCublasHandle();
+                cudaEvent_t doneEvent = nullptr;
+                const cudaError_t evErr = cudaEventCreateWithFlags(&doneEvent, cudaEventDisableTiming);
+                if (evErr != cudaSuccess)
+                {
+                    (void)cublasDestroy_v2(handle);
+                    cudaSafeCall(evErr);
+                }
+
+                Lease lease;
+                lease.ctxId = ctxId;
+                lease.handle = handle;
+                lease.doneEvent = doneEvent;
+
+                std::lock_guard<std::mutex> lock(mtx_);
+                ContextPool& ctx = getOrCreateContextLocked(ctxId);
+                if (ctx.slots.size() < kMaxHandlesPerCtx)
+                {
+                    Slot s;
+                    s.handle = handle;
+                    s.doneEvent = doneEvent;
+                    s.lastStreamId = 0;
+                    s.hasPendingWork = false;
+                    s.inUse = true;
+                    lease.slotIdx = ctx.slots.size();
+                    lease.pooled = true;
+                    ctx.slots.push_back(s);
+                }
+                return lease;
+            }
+
+            void release(const Lease& lease, cudaStream_t stream, unsigned long long streamId,
+                         bool launched, bool synced) CV_NOEXCEPT
+            {
+                if (!lease.handle)
+                    return;
+                try
+                {
+                    if (!launched || synced)
+                    {
+                        if (lease.pooled)
+                        {
+                            std::lock_guard<std::mutex> lock(mtx_);
+                            std::unordered_map<unsigned long long, ContextPool>::iterator it = contexts_.find(lease.ctxId);
+                            if (it != contexts_.end() && lease.slotIdx < it->second.slots.size())
+                            {
+                                Slot& s = it->second.slots[lease.slotIdx];
+                                if (synced)
+                                {
+                                    s.hasPendingWork = false;
+                                    s.lastStreamId = streamId;
+                                }
+                                s.inUse = false;
+                            }
+                        }
+                        else
+                        {
+                            if (cudaEventDestroy(lease.doneEvent) != cudaSuccess)
+                                (void)cudaGetLastError();
+                            (void)cublasDestroy_v2(lease.handle);
+                        }
+                        return;
+                    }
+
+                    const cudaError_t recErr = cudaEventRecord(lease.doneEvent, stream);
+                    if (recErr != cudaSuccess)
+                    {
+                        (void)cudaGetLastError();
+                        if (lease.pooled)
+                        {
+                            std::lock_guard<std::mutex> lock(mtx_);
+                            std::unordered_map<unsigned long long, ContextPool>::iterator it = contexts_.find(lease.ctxId);
+                            if (it != contexts_.end() && lease.slotIdx < it->second.slots.size())
+                                it->second.slots[lease.slotIdx].inUse = false;
+                        }
+                        return;
+                    }
+
+                    std::lock_guard<std::mutex> lock(mtx_);
+                    std::unordered_map<unsigned long long, ContextPool>::iterator it = contexts_.find(lease.ctxId);
+                    if (it == contexts_.end())
+                        return;
+                    if (lease.pooled)
+                    {
+                        if (lease.slotIdx < it->second.slots.size())
+                        {
+                            Slot& s = it->second.slots[lease.slotIdx];
+                            s.lastStreamId = streamId;
+                            s.hasPendingWork = true;
+                            s.inUse = false;
+                        }
+                    }
+                    else
+                    {
+                        OverflowEntry ov;
+                        ov.handle = lease.handle;
+                        ov.doneEvent = lease.doneEvent;
+                        it->second.retiring.push_back(ov);
+                    }
+                }
+                catch (...)
+                {
+                }
+            }
+
+        private:
+            struct Slot
+            {
+                cublasHandle_t handle;
+                cudaEvent_t doneEvent;
+                unsigned long long lastStreamId;
+                bool hasPendingWork;
+                bool inUse;
+            };
+
+            struct OverflowEntry
+            {
+                cublasHandle_t handle;
+                cudaEvent_t doneEvent;
+            };
+
+            struct ContextPool
+            {
+                uint64_t lastUseSeq;
+                std::vector<Slot> slots;
+                std::vector<OverflowEntry> retiring;
+                ContextPool() : lastUseSeq(0) {}
+            };
+
+            CublasHandlePool() : useSeq_(0) {}
+
+            ContextPool& getOrCreateContextLocked(unsigned long long ctxId)
+            {
+                ContextPool& ctx = contexts_[ctxId];
+                ctx.lastUseSeq = ++useSeq_;
+                if (contexts_.size() > kMaxContexts)
+                {
+                    unsigned long long evictId = 0;
+                    uint64_t oldestSeq = static_cast<uint64_t>(-1);
+                    bool found = false;
+                    for (std::unordered_map<unsigned long long, ContextPool>::iterator it = contexts_.begin();
+                         it != contexts_.end(); ++it)
+                    {
+                        if (it->first == ctxId)
+                            continue;
+                        bool anyInUse = false;
+                        for (size_t i = 0; i < it->second.slots.size(); ++i)
+                            if (it->second.slots[i].inUse) { anyInUse = true; break; }
+                        if (!anyInUse && it->second.lastUseSeq < oldestSeq)
+                        {
+                            oldestSeq = it->second.lastUseSeq;
+                            evictId = it->first;
+                            found = true;
+                        }
+                    }
+                    if (found)
+                        contexts_.erase(evictId);
+                }
+                return ctx;
+            }
+
+            void reapRetiring(unsigned long long ctxId, std::vector<OverflowEntry>& toProbe) CV_NOEXCEPT
+            {
+                try
+                {
+                    std::vector<OverflowEntry> stillBusy;
+                    for (size_t i = 0; i < toProbe.size(); ++i)
+                    {
+                        const cudaError_t q = cudaEventQuery(toProbe[i].doneEvent);
+                        if (q == cudaSuccess)
+                        {
+                            (void)cublasDestroy_v2(toProbe[i].handle);
+                            if (cudaEventDestroy(toProbe[i].doneEvent) != cudaSuccess)
+                                (void)cudaGetLastError();
+                        }
+                        else if (q == cudaErrorNotReady)
+                        {
+                            (void)cudaGetLastError();
+                            stillBusy.push_back(toProbe[i]);
+                        }
+                        else
+                        {
+                            (void)cudaGetLastError();
+                        }
+                    }
+                    if (!stillBusy.empty())
+                    {
+                        std::lock_guard<std::mutex> lock(mtx_);
+                        std::unordered_map<unsigned long long, ContextPool>::iterator it = contexts_.find(ctxId);
+                        if (it != contexts_.end())
+                            it->second.retiring.insert(it->second.retiring.end(), stillBusy.begin(), stillBusy.end());
+                    }
+                }
+                catch (...)
+                {
+                }
+            }
+
+            std::mutex mtx_;
+            uint64_t useSeq_;
+            std::unordered_map<unsigned long long, ContextPool> contexts_;
+        };
+
+        class CublasHandleLease
+        {
+        public:
+            CublasHandleLease(int dev, cudaStream_t stream)
+                : stream_(stream), streamId_(0), usePool_(false), launched_(false), synced_(false), directHandle_(nullptr)
+            {
+                unsigned long long ctxId = 0;
+                cudaStreamCaptureStatus capStatus = cudaStreamCaptureStatusNone;
+                bool canPool = tryGetCurrentContextId(dev, ctxId);
+                if (canPool)
+                {
+                    if (cudaStreamIsCapturing(stream_, &capStatus) != cudaSuccess)
+                    {
+                        (void)cudaGetLastError();
+                        canPool = false;
+                    }
+                    else if (capStatus != cudaStreamCaptureStatusNone)
+                    {
+                        canPool = false;
+                    }
+                }
+                if (canPool && cudaStreamGetId(stream_, &streamId_) != cudaSuccess)
+                {
+                    (void)cudaGetLastError();
+                    canPool = false;
+                }
+
+                if (canPool)
+                {
+                    usePool_ = true;
+                    lease_ = CublasHandlePool::instance().acquire(ctxId, streamId_);
+                    const cublasStatus_t st = cublasSetStream_v2(lease_.handle, stream_);
+                    if (st != CUBLAS_STATUS_SUCCESS)
+                    {
+                        CublasHandlePool::instance().release(lease_, stream_, streamId_, false, false);
+                        lease_ = CublasHandlePool::Lease();
+                        cublasSafeCall(st);
+                    }
+                }
+                else
+                {
+                    directHandle_ = createCublasHandle();
+                    const cublasStatus_t st = cublasSetStream_v2(directHandle_, stream_);
+                    if (st != CUBLAS_STATUS_SUCCESS)
+                    {
+                        (void)cublasDestroy_v2(directHandle_);
+                        directHandle_ = nullptr;
+                        cublasSafeCall(st);
+                    }
+                }
+            }
+
+            ~CublasHandleLease() CV_NOEXCEPT
+            {
+                if (usePool_)
+                    CublasHandlePool::instance().release(lease_, stream_, streamId_, launched_, synced_);
+                else if (directHandle_)
+                    (void)cublasDestroy_v2(directHandle_);
+            }
+
+            cublasHandle_t get() const { return usePool_ ? lease_.handle : directHandle_; }
+            void markLaunched() { launched_ = true; }
+            void markSynced() { launched_ = true; synced_ = true; }
+
+        private:
+            CublasHandleLease(const CublasHandleLease&);
+            CublasHandleLease& operator=(const CublasHandleLease&);
+
+            cudaStream_t stream_;
+            unsigned long long streamId_;
+            bool usePool_;
+            bool launched_;
+            bool synced_;
+            CublasHandlePool::Lease lease_;
+            cublasHandle_t directHandle_;
+        };
+    }
+#endif // CUDART_VERSION >= 12000
 #endif // HAVE_CUBLAS
 
 #ifdef HAVE_CUFFT
@@ -223,13 +677,6 @@ void cv::cuda::gemm(InputArray _src1, InputArray _src2, double alpha, InputArray
         }
     }
 
-    cublasHandle_t handle;
-    cublasSafeCall( cublasCreate_v2(&handle) );
-
-    cublasSafeCall( cublasSetStream_v2(handle, StreamAccessor::getStream(stream)) );
-
-    cublasSafeCall( cublasSetPointerMode_v2(handle, CUBLAS_POINTER_MODE_HOST) );
-
     const float alphaf = static_cast<float>(alpha);
     const float betaf = static_cast<float>(beta);
 
@@ -242,46 +689,74 @@ void cv::cuda::gemm(InputArray _src1, InputArray _src2, double alpha, InputArray
     cublasOperation_t transa = tr2 ? CUBLAS_OP_T : CUBLAS_OP_N;
     cublasOperation_t transb = tr1 ? CUBLAS_OP_T : CUBLAS_OP_N;
 
-    switch (src1.type())
+#if defined(CUDART_VERSION) && (CUDART_VERSION >= 12000)
+    int curDev = -1;
+    cudaSafeCall( cudaGetDevice(&curDev) );
     {
-    case CV_32FC1:
-        cublasSafeCall( cublasSgemm_v2(handle, transa, transb, tr2 ? src2.rows : src2.cols, tr1 ? src1.cols : src1.rows, tr2 ? src2.cols : src2.rows,
-            &alphaf,
-            src2.ptr<float>(), static_cast<int>(src2.step / sizeof(float)),
-            src1.ptr<float>(), static_cast<int>(src1.step / sizeof(float)),
-            &betaf,
-            dst.ptr<float>(), static_cast<int>(dst.step / sizeof(float))) );
-        break;
+        CublasHandleLease lease(curDev, StreamAccessor::getStream(stream));
+        cublasHandle_t handle = lease.get();
+#else
+    cublasHandle_t handle;
+    cublasSafeCall( cublasCreate_v2(&handle) );
+    cublasSafeCall( cublasSetStream_v2(handle, StreamAccessor::getStream(stream)) );
+    cublasSafeCall( cublasSetPointerMode_v2(handle, CUBLAS_POINTER_MODE_HOST) );
+#endif
 
-    case CV_64FC1:
-        cublasSafeCall( cublasDgemm_v2(handle, transa, transb, tr2 ? src2.rows : src2.cols, tr1 ? src1.cols : src1.rows, tr2 ? src2.cols : src2.rows,
-            &alpha,
-            src2.ptr<double>(), static_cast<int>(src2.step / sizeof(double)),
-            src1.ptr<double>(), static_cast<int>(src1.step / sizeof(double)),
-            &beta,
-            dst.ptr<double>(), static_cast<int>(dst.step / sizeof(double))) );
-        break;
+        switch (src1.type())
+        {
+        case CV_32FC1:
+            cublasSafeCall( cublasSgemm_v2(handle, transa, transb, tr2 ? src2.rows : src2.cols, tr1 ? src1.cols : src1.rows, tr2 ? src2.cols : src2.rows,
+                &alphaf,
+                src2.ptr<float>(), static_cast<int>(src2.step / sizeof(float)),
+                src1.ptr<float>(), static_cast<int>(src1.step / sizeof(float)),
+                &betaf,
+                dst.ptr<float>(), static_cast<int>(dst.step / sizeof(float))) );
+            break;
 
-    case CV_32FC2:
-        cublasSafeCall( cublasCgemm_v2(handle, transa, transb, tr2 ? src2.rows : src2.cols, tr1 ? src1.cols : src1.rows, tr2 ? src2.cols : src2.rows,
-            &alphacf,
-            src2.ptr<cuComplex>(), static_cast<int>(src2.step / sizeof(cuComplex)),
-            src1.ptr<cuComplex>(), static_cast<int>(src1.step / sizeof(cuComplex)),
-            &betacf,
-            dst.ptr<cuComplex>(), static_cast<int>(dst.step / sizeof(cuComplex))) );
-        break;
+        case CV_64FC1:
+            cublasSafeCall( cublasDgemm_v2(handle, transa, transb, tr2 ? src2.rows : src2.cols, tr1 ? src1.cols : src1.rows, tr2 ? src2.cols : src2.rows,
+                &alpha,
+                src2.ptr<double>(), static_cast<int>(src2.step / sizeof(double)),
+                src1.ptr<double>(), static_cast<int>(src1.step / sizeof(double)),
+                &beta,
+                dst.ptr<double>(), static_cast<int>(dst.step / sizeof(double))) );
+            break;
 
-    case CV_64FC2:
-        cublasSafeCall( cublasZgemm_v2(handle, transa, transb, tr2 ? src2.rows : src2.cols, tr1 ? src1.cols : src1.rows, tr2 ? src2.cols : src2.rows,
-            &alphac,
-            src2.ptr<cuDoubleComplex>(), static_cast<int>(src2.step / sizeof(cuDoubleComplex)),
-            src1.ptr<cuDoubleComplex>(), static_cast<int>(src1.step / sizeof(cuDoubleComplex)),
-            &betac,
-            dst.ptr<cuDoubleComplex>(), static_cast<int>(dst.step / sizeof(cuDoubleComplex))) );
-        break;
+        case CV_32FC2:
+            cublasSafeCall( cublasCgemm_v2(handle, transa, transb, tr2 ? src2.rows : src2.cols, tr1 ? src1.cols : src1.rows, tr2 ? src2.cols : src2.rows,
+                &alphacf,
+                src2.ptr<cuComplex>(), static_cast<int>(src2.step / sizeof(cuComplex)),
+                src1.ptr<cuComplex>(), static_cast<int>(src1.step / sizeof(cuComplex)),
+                &betacf,
+                dst.ptr<cuComplex>(), static_cast<int>(dst.step / sizeof(cuComplex))) );
+            break;
+
+        case CV_64FC2:
+            cublasSafeCall( cublasZgemm_v2(handle, transa, transb, tr2 ? src2.rows : src2.cols, tr1 ? src1.cols : src1.rows, tr2 ? src2.cols : src2.rows,
+                &alphac,
+                src2.ptr<cuDoubleComplex>(), static_cast<int>(src2.step / sizeof(cuDoubleComplex)),
+                src1.ptr<cuDoubleComplex>(), static_cast<int>(src1.step / sizeof(cuDoubleComplex)),
+                &betac,
+                dst.ptr<cuDoubleComplex>(), static_cast<int>(dst.step / sizeof(cuDoubleComplex))) );
+            break;
+        }
+
+#if defined(CUDART_VERSION) && (CUDART_VERSION >= 12000)
+        // like the other functions, finish before returning when there is no stream; with a handle per call
+        // this came from cublasDestroy_v2, which synchronizes the device
+        if (!stream)
+        {
+            stream.waitForCompletion();
+            lease.markSynced();
+        }
+        else
+        {
+            lease.markLaunched();
+        }
     }
-
+#else
     cublasSafeCall( cublasDestroy_v2(handle) );
+#endif
 
     syncOutput(dst, _dst, stream);
 #endif
