@@ -91,6 +91,15 @@ __host__ BrdConstant<typename PtrTraits<SrcPtr>::ptr_type> brdConstant(const Src
 
 // BrdBase
 
+namespace detail
+{
+    template <class BrdImpl>
+    __device__ __forceinline__ int eval_brd_idx(int i, int len)
+    {
+        return BrdImpl::idx_low(BrdImpl::idx_high(i, len), len);
+    }
+}
+
 template <class BrdImpl, class SrcPtr> struct BrdBase
 {
     typedef typename PtrTraits<SrcPtr>::value_type value_type;
@@ -101,12 +110,12 @@ template <class BrdImpl, class SrcPtr> struct BrdBase
 
     __device__ __forceinline__ int idx_row(int y) const
     {
-        return BrdImpl::idx_low(BrdImpl::idx_high(y, rows), rows);
+        return detail::eval_brd_idx<BrdImpl>(y, rows);
     }
 
     __device__ __forceinline__ int idx_col(int x) const
     {
-        return BrdImpl::idx_low(BrdImpl::idx_high(x, cols), cols);
+        return detail::eval_brd_idx<BrdImpl>(x, cols);
     }
 
     __device__ __forceinline__ typename PtrTraits<SrcPtr>::value_type operator ()(int y, int x) const
@@ -144,15 +153,26 @@ __host__ BrdBase<BrdReplicate, typename PtrTraits<SrcPtr>::ptr_type> brdReplicat
 
 struct BrdReflect101
 {
+    __device__ __forceinline__ static int idx(int i, int len)
+    {
+        if (len <= 1)
+            return 0;
+        if (static_cast<unsigned>(i) < static_cast<unsigned>(len))
+            return i;
+        const unsigned period = 2u * static_cast<unsigned>(len - 1);
+        const unsigned u = i < 0 ? (0u - static_cast<unsigned>(i)) : static_cast<unsigned>(i);
+        const unsigned m = u % period;
+        return static_cast<int>(m < static_cast<unsigned>(len) ? m : period - m);
+    }
+
     __device__ __forceinline__ static int idx_low(int i, int len)
     {
-        return ::abs(i) % len;
+        return idx(i, len);
     }
 
     __device__ __forceinline__ static int idx_high(int i, int len)
     {
-        const int last_ind = len - 1;
-        return ::abs(last_ind - ::abs(last_ind - i)) % len;
+        return idx(i, len);
     }
 };
 
@@ -170,15 +190,26 @@ __host__ BrdBase<BrdReflect101, typename PtrTraits<SrcPtr>::ptr_type> brdReflect
 
 struct BrdReflect
 {
+    __device__ __forceinline__ static int idx(int i, int len)
+    {
+        if (len <= 1)
+            return 0;
+        if (static_cast<unsigned>(i) < static_cast<unsigned>(len))
+            return i;
+        const unsigned period = 2u * static_cast<unsigned>(len);
+        const unsigned u = i < 0 ? ~static_cast<unsigned>(i) : static_cast<unsigned>(i);
+        const unsigned m = u % period;
+        return static_cast<int>(m < static_cast<unsigned>(len) ? m : period - 1u - m);
+    }
+
     __device__ __forceinline__ static int idx_low(int i, int len)
     {
-        return (::abs(i) - (i < 0)) % len;
+        return idx(i, len);
     }
 
     __device__ __forceinline__ static int idx_high(int i, int len)
     {
-        const int last_ind = len - 1;
-        return (last_ind - ::abs(last_ind - i) + (i > last_ind));
+        return idx(i, len);
     }
 };
 
@@ -196,16 +227,50 @@ __host__ BrdBase<BrdReflect, typename PtrTraits<SrcPtr>::ptr_type> brdReflect(co
 
 struct BrdWrap
 {
+    __device__ __forceinline__ static int idx(int i, int len)
+    {
+        if (len <= 1)
+            return 0;
+        if (static_cast<unsigned>(i) < static_cast<unsigned>(len))
+            return i;
+        const unsigned ulen = static_cast<unsigned>(len);
+        if (i >= 0)
+            return static_cast<int>(static_cast<unsigned>(i) % ulen);
+        const unsigned rem = (0u - static_cast<unsigned>(i)) % ulen;
+        return rem == 0u ? 0 : static_cast<int>(ulen - rem);
+    }
+
     __device__ __forceinline__ static int idx_low(int i, int len)
     {
-        return (i >= 0) ? i : (i - ((i - len + 1) / len) * len);
+        return idx(i, len);
     }
 
     __device__ __forceinline__ static int idx_high(int i, int len)
     {
-        return (i < len) ? i : (i % len);
+        return idx(i, len);
     }
 };
+
+namespace detail
+{
+    template <>
+    __device__ __forceinline__ int eval_brd_idx<BrdReflect101>(int i, int len)
+    {
+        return BrdReflect101::idx(i, len);
+    }
+
+    template <>
+    __device__ __forceinline__ int eval_brd_idx<BrdReflect>(int i, int len)
+    {
+        return BrdReflect::idx(i, len);
+    }
+
+    template <>
+    __device__ __forceinline__ int eval_brd_idx<BrdWrap>(int i, int len)
+    {
+        return BrdWrap::idx(i, len);
+    }
+}
 
 template <class SrcPtr>
 __host__ BrdBase<BrdWrap, typename PtrTraits<SrcPtr>::ptr_type> brdWrap(const SrcPtr& src)
