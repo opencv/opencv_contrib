@@ -62,6 +62,35 @@ private:
     Ptr<Impl> impl_;
 };
 
+// Return all inside candidates, or the closest eligible outside candidate.
+inline std::vector<size_t> selectClassicCandidates(const Box& b, const Point2f& origin,
+        const std::vector<std::vector<Point2f>>& corners, float assoc)
+{
+    const Point2f c(b.x1 + (b.x2 - b.x1) / 2, b.y1 + (b.y2 - b.y1) / 2);
+    std::vector<size_t> inside;
+    size_t best = corners.size();
+    double bestDistance = 0;
+    for (size_t k = 0; k < corners.size(); ++k) {
+        Point2f mc(0, 0);
+        for (const auto& p : corners[k]) mc += p;
+        mc *= 0.25f;
+        mc += origin;
+        if (mc.x >= b.x1 && mc.y >= b.y1 && mc.x <= b.x2 && mc.y <= b.y2) {
+            inside.push_back(k);
+        } else if (inside.empty()) {
+            const float side = static_cast<float>(norm(corners[k][1] - corners[k][0]));
+            const double d = norm(mc - c);
+            if (d < assoc * side && (best == corners.size() || d < bestDistance)) {
+                best = k;
+                bestDistance = d;
+            }
+        }
+    }
+    if (inside.empty() && best != corners.size())
+        inside.push_back(best);
+    return inside;
+}
+
 // classicRefine: classic detector on each proposal ROI; appends classic hits.
 void classicRefine(const Mat& gray, const std::vector<Box>& boxes,
                    aruco::ArucoDetector& detector, const ArucoNNParams& params,

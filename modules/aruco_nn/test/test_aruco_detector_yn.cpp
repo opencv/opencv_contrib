@@ -3,6 +3,7 @@
 // of this distribution and at http://opencv.org/license.html.
 
 #include "test_precomp.hpp"
+#include "../src/stages.hpp"
 
 namespace opencv_test { namespace {
 
@@ -10,6 +11,46 @@ namespace opencv_test { namespace {
 
 using namespace cv::aruco;
 using namespace cv::aruco_nn;
+
+static std::vector<Point2f> classicSquare(float x, float y, float halfSide)
+{
+    return {{x - halfSide, y - halfSide}, {x + halfSide, y - halfSide},
+            {x + halfSide, y + halfSide}, {x - halfSide, y + halfSide}};
+}
+
+TEST(ArucoDetectorYN, classic_refine_proposal_bounds)
+{
+    cv::aruco_nn::detail::Box box;
+    box.x1 = 100; box.x2 = 200;
+    box.y1 = 10; box.y2 = 110;
+    // Expansion by 25 pixels is clipped at the top. Image centers are
+    // (85, 50), (190, 50), (150, 110) and (150, 115).
+    const std::vector<std::vector<Point2f>> corners = {
+        classicSquare(10, 50, 8), classicSquare(115, 50, 8),
+        classicSquare(75, 110, 8), classicSquare(75, 115, 8)};
+    const std::vector<size_t> selected = cv::aruco_nn::detail::selectClassicCandidates(
+        box, Point2f(75, 0), corners, 0.35f);
+    ASSERT_EQ(2u, selected.size());
+    EXPECT_EQ(1u, selected[0]);
+    EXPECT_EQ(2u, selected[1]);
+}
+
+TEST(ArucoDetectorYN, classic_refine_nearest_outside)
+{
+    cv::aruco_nn::detail::Box box;
+    box.x1 = box.y1 = 100;
+    box.x2 = box.y2 = 120;
+    // Both image centers (121, 110) and (121, 105) are within 0.35 * 40.
+    std::vector<std::vector<Point2f>> corners = {
+        classicSquare(61, 50, 20), classicSquare(61, 45, 20)};
+    for (size_t nearest = 0; nearest < 2; ++nearest) {
+        const std::vector<size_t> selected = cv::aruco_nn::detail::selectClassicCandidates(
+            box, Point2f(60, 60), corners, 0.35f);
+        ASSERT_EQ(1u, selected.size());
+        EXPECT_EQ(nearest, selected[0]);
+        std::swap(corners[0], corners[1]);
+    }
+}
 
 static String modelPath(const char* name)
 {
