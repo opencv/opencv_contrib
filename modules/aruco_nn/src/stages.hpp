@@ -6,6 +6,7 @@
 #ifndef OPENCV_ARUCO_NN_STAGES_HPP
 #define OPENCV_ARUCO_NN_STAGES_HPP
 
+#include <algorithm>
 #include <array>
 #include <vector>
 
@@ -42,6 +43,17 @@ struct NeuralHit
 // Proposal stage: full pass (small/large route), optional low-contrast pass, optional tiles.
 void detectBoxes(const Mat& bgr, dnn::Net& net, const ArucoNNParams& params,
                  std::vector<Box>& boxes);
+
+// Rect excludes its right and bottom edges.
+inline Rect cornerRoi(const Box& b, Size size)
+{
+    const float bw = b.x2 - b.x1, bh = b.y2 - b.y1;
+    const int X1 = int(std::max(b.x1 - (0.2f * bw + .5f), 0.0f));
+    const int Y1 = int(std::max(b.y1 - (0.2f * bh + .5f), 0.0f));
+    const int X2 = int(std::min(b.x2 + (0.2f * bw + .5f), float(size.width)));
+    const int Y2 = int(std::min(b.y2 + (0.2f * bh + .5f), float(size.height)));
+    return Rect(X1, Y1, X2 - X1, Y2 - Y1);
+}
 
 // Corner stage: one 64x64 heatmap per box, blob/peak corners.
 bool cornerQuads(const Mat& bgr, const std::vector<Box>& boxes, dnn::Net& net,

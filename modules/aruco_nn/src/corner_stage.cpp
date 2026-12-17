@@ -146,22 +146,16 @@ bool cornerQuads(const Mat& bgr, const std::vector<Box>& boxes, dnn::Net& net,
     std::vector<Prep> preps;
     preps.reserve(boxes.size());
     for (size_t bi = 0; bi < boxes.size(); ++bi) {
-        const Box& b = boxes[bi];
-        const float bw = b.x2 - b.x1, bh = b.y2 - b.y1;
-        const int X1 = int(std::max(b.x1 - (0.2f * bw + .5f), 0.0f));
-        const int Y1 = int(std::max(b.y1 - (0.2f * bh + .5f), 0.0f));
-        const int X2 = int(std::min(b.x2 + (0.2f * bw + .5f), float(bgr.cols - 1)));
-        const int Y2 = int(std::min(b.y2 + (0.2f * bh + .5f), float(bgr.rows - 1)));
-        if (X2 - X1 < 4 || Y2 - Y1 < 4) continue;
+        const Rect roi = cornerRoi(boxes[bi], bgr.size());
+        if (roi.width < 4 || roi.height < 4) continue;
         Mat crop;
-        resize(bgr(Rect(X1, Y1, X2 - X1, Y2 - Y1)), crop, Size(64, 64), 0, 0,
-               INTER_AREA);
+        resize(bgr(roi), crop, Size(64, 64), 0, 0, INTER_AREA);
         Mat f;
         crop.convertTo(f, CV_32FC3);
         double mn, mx;
         minMaxLoc(f.reshape(1), &mn, &mx);
         f = (f - mn) / (mx - mn + 1e-9);
-        preps.push_back({f, X1, Y1, X2 - X1, Y2 - Y1, int(bi)});
+        preps.push_back({f, roi.x, roi.y, roi.width, roi.height, int(bi)});
     }
     if (preps.empty()) return false;
 

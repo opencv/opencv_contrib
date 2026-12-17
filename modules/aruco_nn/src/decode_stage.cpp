@@ -4,6 +4,7 @@
 
 #include "precomp.hpp"
 #include "stages.hpp"
+#include "decode_utils.hpp"
 
 #include <algorithm>
 #include <array>
@@ -34,16 +35,9 @@ std::vector<unsigned char> rotate90(const std::vector<unsigned char>& a, int s)
     return o;
 }
 
-std::vector<unsigned char> sampleBits(const Mat& g, int s, int crop, bool otsu)
+std::vector<unsigned char> sampleBits(const Mat& bw, int s)
 {
-    Mat gray = g, bw;
-    if (otsu) {
-        GaussianBlur(gray, gray, Size(3, 3), 0);
-        threshold(gray, bw, 0, 255, THRESH_BINARY + THRESH_OTSU);
-    } else {
-        adaptiveThreshold(gray, bw, 255, ADAPTIVE_THRESH_GAUSSIAN_C,
-                          THRESH_BINARY, 31, 5);
-    }
+    const int crop = bw.cols;
     std::vector<unsigned char> bits(s * s);
     const double cell = double(crop) / (s + 2);
     for (int r = 0; r < s; ++r)
@@ -60,30 +54,6 @@ int hamming(const std::vector<unsigned char>& a,
     int d = 0;
     for (size_t i = 0; i < a.size(); ++i) d += a[i] != b[i];
     return d;
-}
-
-float borderDarkRatio(const Mat& g, int s, int crop, bool otsu)
-{
-    Mat gray = g, bw;
-    if (otsu) {
-        GaussianBlur(gray, gray, Size(3, 3), 0);
-        threshold(gray, bw, 0, 255, THRESH_BINARY + THRESH_OTSU);
-    } else {
-        adaptiveThreshold(gray, bw, 255, ADAPTIVE_THRESH_GAUSSIAN_C,
-                          THRESH_BINARY, 31, 5);
-    }
-    const double cell = double(crop) / (s + 2);
-    const int n = s + 2;
-    int dark = 0, tot = 0;
-    for (int r = 0; r < n; ++r)
-        for (int c = 0; c < n; ++c) {
-            if (r != 0 && r != n - 1 && c != 0 && c != n - 1) continue;
-            const int y = std::min(crop - 1, int((r + 0.5) * cell));
-            const int x = std::min(crop - 1, int((c + 0.5) * cell));
-            ++tot;
-            if (bw.at<uchar>(y, x) <= 127) ++dark;
-        }
-    return tot ? float(dark) / float(tot) : 0.f;
 }
 
 }  // namespace
@@ -166,13 +136,6 @@ bool NeuralDecoder::decode(const Mat& gray, const Quad& quad,
     H = getPerspectiveTransform(src, dst);
     warpPerspective(gray, g64, H, Size(64, 64), INTER_LINEAR, BORDER_REPLICATE);
 
-    const int crop = params.decodeCrop > 0 ? params.decodeCrop : 32;
-    Mat g32;
-    if (crop == 64) g32 = g64;
-    else resize(g64, g32, Size(crop, crop), 0, 0, INTER_LINEAR);
-    Mat g32s;
-    if (params.decodeDual) resize(g64, g32s, Size(32, 32), 0, 0, INTER_LINEAR);
-
     Mat blob = dnn::blobFromImage(g64, 1.0 / 255.0, Size(64, 64), Scalar(),
                                   false, false, CV_32F);
     impl_->net.setInput(blob);
@@ -193,25 +156,23 @@ bool NeuralDecoder::decode(const Mat& gray, const Quad& quad,
     int bestD[4];
     for (int k = 0; k < 4; ++k) bestD[k] = 1 << 20;
     Code bestCode[4];
-    auto tryArm = [&](const Mat& g, int c, bool otsu) {
+    auto tryArm = [&](const Mat& bw) {
         for (int k = 0; k < 3; ++k) {
             const int si = order[k];
             const int s = SIZES[si];
             const auto it = impl_->codes.find(s);
             if (it == impl_->codes.end()) continue;
-            const auto bits = sampleBits(g, s, c, otsu);
+            const auto bits = sampleBits(bw, s);
             for (const auto& code : it->second) {
                 const int d = hamming(bits, code.bits);
                 if (d < bestD[si]) { bestD[si] = d; bestCode[si] = code; }
             }
         }
     };
-    if (params.decodeDual) {
-        tryArm(g64, 64, true);
-        tryArm(g32s, 32, false);
-    } else {
-        tryArm(g32, crop, true);
-    }
+    Mat otsu, adaptive;
+    prepareBitImages(g64, params, otsu, adaptive);
+    tryArm(otsu);
+    if (!adaptive.empty()) tryArm(adaptive);
 
     float bestAdj = 1e9f, bestScore = 1e9f;
     int chosenD = 0, chosenSize = 0;
@@ -234,12 +195,7 @@ bool NeuralDecoder::decode(const Mat& gray, const Quad& quad,
     }
     if (chosenSize == 0) return false;
 
-    if (params.decodeBorderMin > 0.f) {
-        const float b0 = borderDarkRatio(g64, chosenSize, 64, true);
-        const float b1 = params.decodeDual
-            ? borderDarkRatio(g32s, chosenSize, 32, false) : 1.f;
-        if (std::max(b0, b1) < params.decodeBorderMin) return false;
-    }
+    if (!passesBorder(otsu, adaptive, chosenSize, params.decodeBorderMin)) return false;
     const bool exactViolated = params.exactBitsForSmall && chosenSize <= 5 &&
                                chosenD > 0;
     hit.score = bestScore;

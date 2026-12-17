@@ -4,6 +4,7 @@
 
 #include "test_precomp.hpp"
 #include "../src/stages.hpp"
+#include "../src/decode_utils.hpp"
 
 namespace opencv_test { namespace {
 
@@ -11,6 +12,49 @@ namespace opencv_test { namespace {
 
 using namespace cv::aruco;
 using namespace cv::aruco_nn;
+
+namespace pipeline = cv::aruco_nn::detail;
+
+TEST(ArucoDetectorYN, bit_images_preserve_warp)
+{
+    Mat warp(64, 64, CV_8U);
+    RNG rng(4);
+    rng.fill(warp, RNG::UNIFORM, 0, 256);
+    const Mat original = warp.clone();
+    Mat otsu, adaptive, repeated, other;
+    ArucoNNParams params;
+    pipeline::prepareBitImages(warp, params, otsu, adaptive);
+    pipeline::prepareBitImages(warp, params, repeated, other);
+    EXPECT_EQ(0, countNonZero(original != warp));
+    EXPECT_EQ(0, countNonZero(otsu != repeated));
+    EXPECT_EQ(0, countNonZero(adaptive != other));
+}
+
+TEST(ArucoDetectorYN, single_arm_border_gate)
+{
+    ArucoNNParams params;
+    params.decodeDual = false;
+    Mat warp(64, 64, CV_8U, Scalar(255));
+    warp(Rect(16, 16, 32, 32)).setTo(0);
+    Mat otsu, adaptive;
+    pipeline::prepareBitImages(warp, params, otsu, adaptive);
+    ASSERT_TRUE(adaptive.empty());
+    EXPECT_FALSE(pipeline::passesBorder(otsu, adaptive, 4, 0.5f));
+    EXPECT_TRUE(pipeline::passesBorder(otsu, adaptive, 4, 0.f));
+    Mat dark(64, 64, CV_8U, Scalar(0));
+    EXPECT_TRUE(pipeline::passesBorder(dark, adaptive, 4, 1.f));
+    EXPECT_TRUE(pipeline::passesBorder(otsu, dark, 4, 1.f));
+}
+
+TEST(ArucoDetectorYN, corner_roi_includes_last_pixel)
+{
+    pipeline::Box b;
+    b.x1 = 579; b.x2 = 599;
+    b.y1 = 379; b.y2 = 399;
+    const Rect roi = pipeline::cornerRoi(b, Size(600, 400));
+    EXPECT_EQ(Point(600, 400), roi.br());
+    EXPECT_TRUE(roi.contains(Point(599, 399)));
+}
 
 static std::vector<Point2f> classicSquare(float x, float y, float halfSide)
 {
