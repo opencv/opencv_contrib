@@ -36,9 +36,33 @@ struct NeuralHit
     int size = 0;
     int rot = 0;
     float score = 0.f;       // normalized Hamming
-    float confidence = -1.f; // 1 - normalized Hamming
+    float confidence = 0.f; // neural match or classic source proposal score
     int src = 0;             // 0 = neural decode, 1 = classicRefine
 };
+
+// Track successful proposals before duplicate removal. A classic hit may
+// lie outside its proposal, or inside an unrelated overlapping proposal.
+inline void recordHit(NeuralHit& hit, size_t index, const std::vector<Box>& boxes,
+                      std::vector<uchar>& decoded, std::vector<NeuralHit>& hits)
+{
+    decoded[index] = 1;
+    if (hit.src == 1) hit.confidence = boxes[index].score;
+    hits.push_back(hit);
+}
+
+inline std::vector<std::vector<Point2f>> rejectedBoxes(const std::vector<Box>& boxes,
+                                                       const std::vector<uchar>& decoded, Size size)
+{
+    std::vector<std::vector<Point2f>> rejected;
+    for (size_t i = 0; i < boxes.size(); ++i) {
+        const Box& b = boxes[i];
+        const bool border = b.x1 <= 2 || b.y1 <= 2 ||
+                            b.x2 >= size.width - 3 || b.y2 >= size.height - 3;
+        if (border || !decoded[i])
+            rejected.push_back({{b.x1, b.y1}, {b.x2, b.y1}, {b.x2, b.y2}, {b.x1, b.y2}});
+    }
+    return rejected;
+}
 
 // Proposal stage: full pass (small/large route), optional low-contrast pass, optional tiles.
 void detectBoxes(const Mat& bgr, dnn::Net& net, const ArucoNNParams& params,
@@ -106,7 +130,7 @@ inline std::vector<size_t> selectClassicCandidates(const Box& b, const Point2f& 
 // classicRefine: classic detector on each proposal ROI; appends classic hits.
 void classicRefine(const Mat& gray, const std::vector<Box>& boxes,
                    aruco::ArucoDetector& detector, const ArucoNNParams& params,
-                   std::vector<NeuralHit>& hits);
+                   std::vector<uchar>& decoded, std::vector<NeuralHit>& hits);
 
 float iouQuad(const Quad& a, const Quad& b);
 

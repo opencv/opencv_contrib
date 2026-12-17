@@ -127,6 +127,93 @@ static void expectCorner(const Point2f& got, Point2f want, float tol)
     EXPECT_LE(cv::norm(got - want), tol) << "got " << got << " want " << want;
 }
 
+TEST(ArucoDetectorYN, decode_crop_only_controls_single_arm)
+{
+    Mat warp(64, 64, CV_8U, Scalar(255)), otsu, adaptive;
+    ArucoNNParams params;
+    for (int crop : {32, 64}) {
+        params.decodeCrop = crop;
+        params.decodeDual = true;
+        pipeline::prepareBitImages(warp, params, otsu, adaptive);
+        EXPECT_EQ(Size(64, 64), otsu.size());
+        EXPECT_EQ(Size(32, 32), adaptive.size());
+        params.decodeDual = false;
+        pipeline::prepareBitImages(warp, params, otsu, adaptive);
+        EXPECT_EQ(Size(crop, crop), otsu.size());
+        EXPECT_TRUE(adaptive.empty());
+    }
+}
+
+TEST(ArucoDetectorYN, classic_near_hit_uses_source_proposal)
+{
+    std::vector<pipeline::Box> boxes(2);
+    boxes[0].x1 = 105; boxes[0].x2 = 125;
+    boxes[1].x1 = 100; boxes[1].x2 = 120;
+    boxes[0].y1 = boxes[1].y1 = 100;
+    boxes[0].y2 = boxes[1].y2 = 120;
+    boxes[0].score = 0.9f;
+    boxes[1].score = 0.7f;
+    std::vector<uchar> decoded(2, 0);
+    std::vector<pipeline::NeuralHit> hits;
+    pipeline::NeuralHit h;
+    h.src = 1;
+    const auto square = classicSquare(121, 110, 20);
+    std::copy(square.begin(), square.end(), h.quad.begin());
+    pipeline::recordHit(h, 1, boxes, decoded, hits);
+    ASSERT_EQ(1u, hits.size());
+    EXPECT_FLOAT_EQ(0.7f, hits[0].confidence);
+    const auto rejected = pipeline::rejectedBoxes(boxes, decoded, Size(300, 300));
+    ASSERT_EQ(1u, rejected.size());
+    EXPECT_EQ(Point2f(105, 100), rejected[0][0]);
+}
+
+TEST(ArucoDetectorYN, rejected_before_deduplication)
+{
+    std::vector<pipeline::Box> boxes(3);
+    for (auto& b : boxes) {
+        b.x1 = b.y1 = 20;
+        b.x2 = b.y2 = 80;
+    }
+    boxes[2].x1 = 0;
+    std::vector<uchar> decoded(3, 0);
+    std::vector<pipeline::NeuralHit> hits;
+    pipeline::NeuralHit h;
+    h.confidence = 0.875f;
+    for (size_t i = 0; i < boxes.size(); ++i)
+        pipeline::recordHit(h, i, boxes, decoded, hits);
+    EXPECT_FLOAT_EQ(0.875f, hits[0].confidence);
+    const auto rejected = pipeline::rejectedBoxes(boxes, decoded, Size(100, 100));
+    ASSERT_EQ(1u, rejected.size());
+    EXPECT_EQ(Point2f(0, 20), rejected[0][0]);
+}
+
+TEST(ArucoDetectorYN, independent_proposal_thresholds)
+{
+    const Dictionary dict = getPredefinedDictionary(DICT_4X4_50);
+    Ptr<ArucoDetectorYN> det = makeDetector({dict});
+    Mat canvas(400, 600, CV_8UC3, Scalar::all(255));
+    pasteMarker(canvas, dict, 7, Point(100, 100), 144);
+    std::vector<std::vector<Point2f>> corners, rejected;
+    std::vector<int> ids;
+    det->detectMarkers(canvas, corners, ids);
+    ASSERT_EQ(1u, ids.size());
+    ArucoNNParams params;
+    params.scoreThreshold = 1.f;
+    params.tileScoreThreshold = 0.f;
+    det->setParams(params);
+    det->detectMarkers(canvas, corners, ids, rejected);
+    EXPECT_TRUE(ids.empty());
+    EXPECT_TRUE(rejected.empty());
+    params.smallFullSize = params.extraImageSize = 0;
+    params.tileImageSize = 320;
+    params.scoreThreshold = 0.f;
+    params.tileScoreThreshold = 1.f;
+    det->setParams(params);
+    det->detectMarkers(canvas, corners, ids, rejected);
+    EXPECT_TRUE(ids.empty());
+    EXPECT_TRUE(rejected.empty());
+}
+
 TEST(ArucoDetectorYN, detect_two_markers_same_id)
 {
     Ptr<ArucoDetectorYN> det = makeDetector({getPredefinedDictionary(DICT_4X4_50)});

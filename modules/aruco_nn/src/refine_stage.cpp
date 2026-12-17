@@ -14,11 +14,12 @@ namespace detail {
 
 void classicRefine(const Mat& gray, const std::vector<Box>& boxes,
                    aruco::ArucoDetector& detector, const ArucoNNParams& params,
-                   std::vector<NeuralHit>& hits)
+                   std::vector<uchar>& decoded, std::vector<NeuralHit>& hits)
 {
     if (!params.classicRefine || boxes.empty()) return;
     const double expand = params.classicRoiExpand;
-    for (const auto& b : boxes) {
+    for (size_t i = 0; i < boxes.size(); ++i) {
+        const Box& b = boxes[i];
         const int X1 = int(std::max(0.f, b.x1 - float(expand * (b.x2 - b.x1))));
         const int Y1 = int(std::max(0.f, b.y1 - float(expand * (b.y2 - b.y1))));
         const int X2 = int(std::min(float(gray.cols), b.x2 + float(expand * (b.x2 - b.x1))));
@@ -37,11 +38,10 @@ void classicRefine(const Mat& gray, const std::vector<Box>& boxes,
             h.dictIndex = k < dictIdx.size() ? dictIdx[k] : 0;
             h.size = detector.getDictionaries()[h.dictIndex].markerSize;
             h.score = 0.f;
-            h.confidence = -1.f;
             h.src = 1;
             for (int j = 0; j < 4; ++j)
                 h.quad[j] = corners[k][j] + origin;
-            hits.push_back(h);
+            recordHit(h, i, boxes, decoded, hits);
         }
     }
 }

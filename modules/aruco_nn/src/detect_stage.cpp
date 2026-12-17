@@ -65,7 +65,7 @@ std::vector<Box> nmsBoxes(std::vector<Box> boxes, float thr)
 
 void detectRegion(const Mat& bgr, int rx, int ry, int rw, int rh, int input,
                   float scoreThr, const std::vector<float>& level, int src,
-                  float nmsThr, dnn::Net& net, std::vector<Box>& boxes)
+                  dnn::Net& net, std::vector<Box>& boxes)
 {
     const Mat crop = bgr(Rect(rx, ry, rw, rh));
     const float scale = float(input) / std::max(rw, rh);
@@ -93,7 +93,7 @@ void detectRegion(const Mat& bgr, int rx, int ry, int rw, int rh, int input,
         const float* cp = c.ptr<float>(0);
         const float* op = o.ptr<float>(0);
         const float* bp = b.ptr<float>(0);
-        const float gate = size_t(li) < level.size() ? level[li] : scoreThr;
+        const float gate = size_t(li) < level.size() ? std::max(scoreThr, level[li]) : scoreThr;
         const int st = strides[li];
         for (int yy = 0; yy < gh; ++yy)
             for (int xx = 0; xx < gw; ++xx) {
@@ -114,7 +114,6 @@ void detectRegion(const Mat& bgr, int rx, int ry, int rw, int rh, int input,
                 if (d.x2 > d.x1 && d.y2 > d.y1) boxes.push_back(d);
             }
     }
-    (void)nmsThr;
 }
 
 }  // namespace
@@ -130,11 +129,11 @@ void detectBoxes(const Mat& bgr, dnn::Net& net, const ArucoNNParams& params,
                        ? params.smallFullSize : params.fullImageSize;
     if (fs > 0)
         detectRegion(bgr, 0, 0, w, h, fs, params.scoreThreshold,
-                     params.levelThresholds, 0, params.nmsThreshold, net, boxes);
+                     params.levelThresholds, 0, net, boxes);
     if (params.extraImageSize > 0 &&
         (params.smallMaxArea <= 0 || area <= params.smallMaxArea))
         detectRegion(bgr, 0, 0, w, h, params.extraImageSize, params.scoreThreshold,
-                     params.levelThresholds, 1, params.nmsThreshold, net, boxes);
+                     params.levelThresholds, 1, net, boxes);
     if (params.tileImageSize > 0) {
         const int nx = 4, ny = 2;
         const std::vector<Span> xs = spans(w, nx, params.tileOverlap);
@@ -143,17 +142,9 @@ void detectBoxes(const Mat& bgr, dnn::Net& net, const ArucoNNParams& params,
             for (const auto& sx : xs)
                 detectRegion(bgr, sx.a, sy.a, sx.b - sx.a, sy.b - sy.a,
                              params.tileImageSize, params.tileScoreThreshold,
-                             params.tileLevelThresholds, 2, params.nmsThreshold,
-                             net, boxes);
+                             params.tileLevelThresholds, 2, net, boxes);
     }
     boxes = nmsBoxes(boxes, params.nmsThreshold);
-    // The reference pipeline always keeps proposals down to the lower of the
-    // full/tile score thresholds, even when tiling is disabled.
-    const float floorScore = std::min(params.scoreThreshold,
-                                      params.tileScoreThreshold);
-    boxes.erase(std::remove_if(boxes.begin(), boxes.end(),
-                               [&](const Box& b) { return b.score < floorScore; }),
-                boxes.end());
 }
 
 }  // namespace detail

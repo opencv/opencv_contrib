@@ -185,14 +185,14 @@ private:
         std::vector<int> boxIndices;
         detail::cornerQuads(bgr, boxes, cornerNet_, params_, quads, boxIndices);
 
-        const std::vector<Dictionary> subset = multiDict
-            ? dictionaries_ : std::vector<Dictionary>{dictionaries_[0]};
         const Ptr<detail::NeuralDecoder>& decoder = multiDict ? multi_ : single_;
 
+        std::vector<uchar> decoded(boxes.size(), 0);
         std::vector<detail::NeuralHit> hits;
         for (size_t i = 0; i < quads.size(); ++i) {
             detail::NeuralHit h;
-            if (decoder->decode(gray, quads[i], params_, h)) hits.push_back(h);
+            if (decoder->decode(gray, quads[i], params_, h))
+                detail::recordHit(h, boxIndices[i], boxes, decoded, hits);
         }
         // same-id duplicates across proposal boxes: keep the better decode
         if (hits.size() > 1) {
@@ -217,7 +217,7 @@ private:
         if (params_.classicRefine)
             detail::classicRefine(gray, boxes,
                                   multiDict ? *classicMulti_ : *classicSingle_,
-                                  params_, hits);
+                                  params_, decoded, hits);
 
         std::vector<detail::NeuralHit> kept;
         auto isDup = [&](const detail::NeuralHit& h) {
@@ -240,20 +240,7 @@ private:
             cornerVec.emplace_back(h.quad.begin(), h.quad.end());
             idVec.push_back(h.id);
             dictVec.push_back(h.dictIndex);
-            float conf = h.confidence;
-            if (conf < 0.f) {
-                Point2f c(0, 0);
-                for (const auto& p : h.quad) c += p;
-                c *= 0.25f;
-                conf = 0.f;
-                for (const auto& b : boxes)
-                    if (c.x >= b.x1 && c.x <= b.x2 && c.y >= b.y1 &&
-                        c.y <= b.y2) {
-                        conf = b.score;
-                        break;
-                    }
-            }
-            confVec.push_back(conf);
+            confVec.push_back(h.confidence);
         }
         copyVector2Output(cornerVec, _corners);
         Mat(idVec).copyTo(_ids);
@@ -261,25 +248,7 @@ private:
         if (_confidence.needed()) Mat(confVec).copyTo(_confidence);
 
         if (_rejected.needed()) {
-            std::vector<std::vector<Point2f>> rej;
-            for (const auto& b : boxes) {
-                const bool border = b.x1 <= 2 || b.y1 <= 2 ||
-                                    b.x2 >= image.cols - 3 ||
-                                    b.y2 >= image.rows - 3;
-                bool used = false;
-                for (const auto& h : kept) {
-                    Point2f c(0, 0);
-                    for (const auto& p : h.quad) c += p;
-                    c *= 0.25f;
-                    if (c.x >= b.x1 && c.x <= b.x2 && c.y >= b.y1 && c.y <= b.y2) {
-                        used = true;
-                        break;
-                    }
-                }
-                if (border || !used)
-                    rej.push_back({{b.x1, b.y1}, {b.x2, b.y1}, {b.x2, b.y2},
-                                   {b.x1, b.y2}});
-            }
+            auto rej = detail::rejectedBoxes(boxes, decoded, image.size());
             copyVector2Output(rej, _rejected);
         }
     }

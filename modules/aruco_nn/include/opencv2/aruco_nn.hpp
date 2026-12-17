@@ -22,11 +22,12 @@ using cv::aruco::Dictionary;
 The pipeline is: YuNet detector proposals -> neural corner heatmaps -> closed-set
 neural decoder, followed by an optional classic `ArucoDetector` pass over the same
 proposal ROIs whose detections are merged in (classic primary). All thresholds and
-routing sizes are public; there are no named presets.
+routing sizes are public; there are no named presets. The decoder size head
+always uses a 64x64 warp. decodeCrop controls only single-arm bit sampling.
  */
 struct CV_EXPORTS_W_SIMPLE ArucoNNParams
 {
-    CV_PROP_RW float scoreThreshold;          //!< proposal score threshold (default 0.03)
+    CV_PROP_RW float scoreThreshold;          //!< minimum full/extra score in addition to per-stride gates (default 0.03)
     CV_PROP_RW std::vector<float> levelThresholds; //!< per-stride score gates (default {0.1, 0.3, 0.3})
     CV_PROP_RW float nmsThreshold;            //!< proposal NMS threshold (default 0.45)
     CV_PROP_RW int fullImageSize;             //!< long side of the full detection pass (default 1280)
@@ -34,14 +35,14 @@ struct CV_EXPORTS_W_SIMPLE ArucoNNParams
     CV_PROP_RW int smallMaxArea;              //!< area threshold for smallFullSize (default 2 MP)
     CV_PROP_RW int extraImageSize;            //!< extra low-contrast pass long side, 0 disables (default 400)
     CV_PROP_RW int tileImageSize;             //!< tile long side, 0 disables tiling (default 0)
-    CV_PROP_RW float tileScoreThreshold;      //!< tile score threshold (default 0.01)
+    CV_PROP_RW float tileScoreThreshold;      //!< minimum tile score in addition to per-stride gates (default 0.01)
     CV_PROP_RW std::vector<float> tileLevelThresholds; //!< per-stride tile gates (default {0.05, 0.1, 0.1})
     CV_PROP_RW float tileOverlap;             //!< tile overlap ratio (default 0.2)
     CV_PROP_RW int cornerFastMinBoxes;        //!< use peak corners when the frame has at least this many boxes (default 1)
     CV_PROP_RW float decodeHammingGate;       //!< normalized Hamming gate of the neural decoder (default 0.15)
-    CV_PROP_RW int decodeCrop;                //!< decoder warp size fed to the size head, 32 or 64 (default 32)
+    CV_PROP_RW int decodeCrop;                //!< single-arm bit sampling size (default 32), ignored in dual mode
     CV_PROP_RW float decodeBorderMin;         //!< minimum dark border ratio, 0 disables (default 0)
-    CV_PROP_RW bool decodeDual;               //!< decode every box from two warps and keep the better one (default true)
+    CV_PROP_RW bool decodeDual;               //!< sample 64x64 Otsu and 32x32 adaptive bits (default true)
     CV_PROP_RW bool exactBitsForSmall;        //!< sizes 4 and 5 require exact bits (default true)
     CV_PROP_RW bool classicRefine;            //!< merge classic ROI detections and corners (default true)
     CV_PROP_RW double classicRoiExpand;       //!< classic ROI expansion per side (default 0.25)
@@ -93,7 +94,7 @@ public:
      * @param image input image (CV_8UC1 or CV_8UC3)
      * @param corners detected marker corners (N x 4, CV_32FC2), top-left first, clockwise
      * @param ids detected marker ids (N x 1, CV_32SC1)
-     * @param rejectedImgPoints proposal quads that were not decoded or touch the border
+     * @param rejectedImgPoints proposal boxes without a successful decode before deduplication, plus border boxes
      */
     CV_WRAP virtual void detectMarkers(InputArray image, OutputArrayOfArrays corners,
                                        OutputArray ids,
@@ -110,8 +111,8 @@ public:
     /** @brief Detects markers and reports a confidence in [0, 1].
      *
      * Neural decodes report `1 - normalized Hamming distance`; markers that came
-     * from the classicRefine pass report the classic decoder confidence when
-     * available.
+     * from classicRefine report the score of their source proposal, including
+     * when the marker center lies just outside that proposal.
      */
     CV_WRAP virtual void detectMarkersWithConfidence(InputArray image,
                                                     OutputArrayOfArrays corners,
