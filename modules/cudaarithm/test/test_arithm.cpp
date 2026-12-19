@@ -161,6 +161,7 @@ CUDA_TEST_P(GEMMPool, RepeatedCalls)
         const cv::Size sz = sizes[s];
         for (int iter = 0; iter < 8; ++iter)
         {
+            SCOPED_TRACE(cv::format("size=%dx%d iter=%d", sz.width, sz.height, iter));
             cv::Mat src1 = randomMat(sz, CV_32FC1, -5.0, 5.0);
             cv::Mat src2 = randomMat(cv::Size(sz.height, sz.width), CV_32FC1, -5.0, 5.0);
             cv::Mat src3 = randomMat(cv::Size(sz.height, sz.height), CV_32FC1, -5.0, 5.0);
@@ -177,6 +178,7 @@ CUDA_TEST_P(GEMMPool, RepeatedCalls)
             }
             else
             {
+                cv::cuda::Stream::Null().waitForCompletion();
                 cv::cuda::gemm(d_src1, d_src2, alpha, d_src3, beta, d_dst, 0, stream);
                 stream.waitForCompletion();
             }
@@ -223,6 +225,7 @@ CUDA_TEST_P(GEMMPool, DISABLED_ResetDeviceRecovery)
         }
         else
         {
+            cv::cuda::Stream::Null().waitForCompletion();
             cv::cuda::Stream stream(static_cast<size_t>(cudaStreamNonBlocking));
             cv::cuda::gemm(d_src1, d_src2, 1.5, d_src3, 0.5, d_dst, 0, stream);
             stream.waitForCompletion();
@@ -262,6 +265,7 @@ CUDA_TEST_P(GEMMPool, ConcurrentStreams)
         cv::gemm(a, b, 1.0, c, 0.5, gold, 0);
 
         cv::cuda::GpuMat d_a(a), d_b(b), d_c(c), d_out(orderSize, CV_32FC1);
+        cv::cuda::Stream::Null().waitForCompletion();
         cv::cuda::HostMem h_out(orderSize, CV_32FC1, cv::cuda::HostMem::PAGE_LOCKED);
         cv::cuda::Stream stream(static_cast<size_t>(cudaStreamNonBlocking));
         d_out.setTo(cv::Scalar::all(-1.0), stream);
@@ -341,7 +345,7 @@ CUDA_TEST_P(GEMMPool, ConcurrentStreams)
 
 CUDA_TEST_P(GEMMPool, PoolCapOverflow)
 {
-    const int kStreams = 24; // > kMaxCachedPerDevice (16) to exercise retiring list and async reaping
+    const int kStreams = 24; // > kMaxHandlesPerCtx (16) to exercise retiring list and async reaping
     const cv::Size size(256, 256);
 
     cv::Mat src1 = randomMat(size, CV_32FC1, -3.0, 3.0);
@@ -351,6 +355,7 @@ CUDA_TEST_P(GEMMPool, PoolCapOverflow)
     cv::gemm(src1, src2, 1.0, src3, 1.0, dst_gold, 0);
 
     cv::cuda::GpuMat d_src1(src1), d_src2(src2), d_src3(src3);
+    cv::cuda::Stream::Null().waitForCompletion();
     std::vector<cv::cuda::Stream> streams;
     streams.reserve(kStreams);
     std::vector<cv::cuda::GpuMat> d_dsts(kStreams);
@@ -380,7 +385,7 @@ CUDA_TEST_P(GEMMPool, PoolCapOverflow)
     }
 }
 
-#if defined(CUDART_VERSION) && (CUDART_VERSION >= 10000)
+#if defined(CUDART_VERSION) && (CUDART_VERSION >= 12000)
 struct StreamHold
 {
     std::atomic<bool> release;
@@ -400,6 +405,10 @@ static void CUDART_CB holdStream(void* arg)
 // not have written anything, even once all work on the legacy default stream is done.
 CUDA_TEST_P(GEMMPool, RunsOnCallerStream)
 {
+    int driverVer = 0;
+    if (cudaDriverGetVersion(&driverVer) != cudaSuccess || driverVer < 12000)
+        throw SkipTestException("cuBLAS handle pooling requires CUDA driver >= 12.0");
+
     const cv::Size size(64, 64);
     cv::Mat src1 = randomMat(size, CV_32FC1, -5.0, 5.0);
     cv::Mat src2 = randomMat(size, CV_32FC1, -5.0, 5.0);
@@ -447,7 +456,7 @@ CUDA_TEST_P(GEMMPool, RunsOnCallerStream)
     EXPECT_EQ(0, cv::countNonZero(early)) << "the GEMM wrote its output before its stream was released";
     EXPECT_MAT_NEAR(dst_gold, d_dst, 1e-1);
 }
-#endif // CUDART_VERSION >= 10000
+#endif // CUDART_VERSION >= 12000
 
 // Without a stream the call must return with the result ready, as before the pool (cublasDestroy_v2 synchronized)
 // and as the other CUDA functions do on the default stream.

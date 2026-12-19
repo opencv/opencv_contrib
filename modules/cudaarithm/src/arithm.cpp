@@ -48,7 +48,6 @@
 #  include <cstring>
 #  include <mutex>
 #  include <unordered_map>
-#  include <utility>
 #  include <vector>
 #endif
 
@@ -221,7 +220,9 @@ namespace
 
             Lease acquire(unsigned long long ctxId, unsigned long long streamId)
             {
-                std::vector<std::pair<size_t, cudaEvent_t> > probeList;
+                Lease lease;
+                bool hasLease = false;
+                std::vector<size_t> candidateIndices;
                 std::vector<OverflowEntry> retiringToReap;
 
                 {
@@ -234,57 +235,70 @@ namespace
                     for (size_t i = 0; i < ctx.slots.size(); ++i)
                     {
                         Slot& s = ctx.slots[i];
-                        if (!s.inUse && (!s.hasPendingWork || s.lastStreamId == streamId))
+                        if (!s.inUse && !s.retired && (!s.hasPendingWork || s.lastStreamId == streamId))
                         {
-                            s.inUse = true;
-                            Lease lease;
-                            lease.ctxId = ctxId;
-                            lease.slotIdx = i;
-                            lease.handle = s.handle;
-                            lease.doneEvent = s.doneEvent;
-                            lease.pooled = true;
-                            return lease;
+                            lease = takeSlotLocked(ctx, ctxId, i);
+                            hasLease = true;
+                            break;
                         }
                     }
 
-                    // Snapshot other-stream slots to probe outside mtx_ without removing them.
-                    probeList.reserve(ctx.slots.size());
-                    for (size_t i = 0; i < ctx.slots.size(); ++i)
+                    if (!hasLease)
                     {
-                        if (!ctx.slots[i].inUse && ctx.slots[i].hasPendingWork)
-                            probeList.push_back(std::make_pair(i, ctx.slots[i].doneEvent));
+                        candidateIndices.reserve(ctx.slots.size());
+                        for (size_t i = 0; i < ctx.slots.size(); ++i)
+                        {
+                            if (!ctx.slots[i].inUse && !ctx.slots[i].retired && ctx.slots[i].hasPendingWork)
+                                candidateIndices.push_back(i);
+                        }
                     }
                 }
 
+                // Always reap swapped-out overflow entries outside mtx_, even on the fast path.
                 if (!retiringToReap.empty())
                     reapRetiring(ctxId, retiringToReap);
 
-                for (size_t p = 0; p < probeList.size(); ++p)
+                if (hasLease)
+                    return lease;
+
+                // Probe other-stream slots one at a time while pinned (inUse = true) so no concurrent
+                // thread can lease the slot, re-record its doneEvent, or evict its ContextPool mid-query.
+                for (size_t p = 0; p < candidateIndices.size(); ++p)
                 {
-                    const cudaError_t q = cudaEventQuery(probeList[p].second);
-                    if (q != cudaSuccess)
+                    const size_t idx = candidateIndices[p];
+                    cudaEvent_t ev = nullptr;
                     {
-                        (void)cudaGetLastError();
-                        continue;
+                        std::lock_guard<std::mutex> lock(mtx_);
+                        std::unordered_map<unsigned long long, ContextPool>::iterator it = contexts_.find(ctxId);
+                        if (it == contexts_.end())
+                            break;
+                        if (idx >= it->second.slots.size())
+                            continue;
+                        Slot& s = it->second.slots[idx];
+                        if (s.inUse || s.retired)
+                            continue;
+                        if (!s.hasPendingWork || s.lastStreamId == streamId)
+                            return takeSlotLocked(it->second, ctxId, idx);
+                        s.inUse = true;
+                        ev = s.doneEvent;
                     }
 
-                    std::lock_guard<std::mutex> lock(mtx_);
-                    std::unordered_map<unsigned long long, ContextPool>::iterator it = contexts_.find(ctxId);
-                    if (it == contexts_.end())
-                        break;
-                    const size_t idx = probeList[p].first;
-                    if (idx < it->second.slots.size() && !it->second.slots[idx].inUse)
+                    const cudaError_t q = cudaEventQuery(ev);
+                    if (q != cudaSuccess)
+                        (void)cudaGetLastError();
+
                     {
+                        std::lock_guard<std::mutex> lock(mtx_);
+                        std::unordered_map<unsigned long long, ContextPool>::iterator it = contexts_.find(ctxId);
+                        if (it == contexts_.end() || idx >= it->second.slots.size())
+                            break;
                         Slot& s = it->second.slots[idx];
-                        s.inUse = true;
-                        s.hasPendingWork = false;
-                        Lease lease;
-                        lease.ctxId = ctxId;
-                        lease.slotIdx = idx;
-                        lease.handle = s.handle;
-                        lease.doneEvent = s.doneEvent;
-                        lease.pooled = true;
-                        return lease;
+                        if (q == cudaSuccess)
+                        {
+                            s.hasPendingWork = false;
+                            return takeSlotLocked(it->second, ctxId, idx);
+                        }
+                        s.inUse = false;
                     }
                 }
 
@@ -298,13 +312,13 @@ namespace
                     cudaSafeCall(evErr);
                 }
 
-                Lease lease;
                 lease.ctxId = ctxId;
                 lease.handle = handle;
                 lease.doneEvent = doneEvent;
 
                 std::lock_guard<std::mutex> lock(mtx_);
                 ContextPool& ctx = getOrCreateContextLocked(ctxId);
+                ++ctx.activeLeases;
                 if (ctx.slots.size() < kMaxHandlesPerCtx)
                 {
                     Slot s;
@@ -313,6 +327,7 @@ namespace
                     s.lastStreamId = 0;
                     s.hasPendingWork = false;
                     s.inUse = true;
+                    s.retired = false;
                     lease.slotIdx = ctx.slots.size();
                     lease.pooled = true;
                     ctx.slots.push_back(s);
@@ -329,22 +344,26 @@ namespace
                 {
                     if (!launched || synced)
                     {
-                        if (lease.pooled)
                         {
                             std::lock_guard<std::mutex> lock(mtx_);
                             std::unordered_map<unsigned long long, ContextPool>::iterator it = contexts_.find(lease.ctxId);
-                            if (it != contexts_.end() && lease.slotIdx < it->second.slots.size())
+                            if (it != contexts_.end())
                             {
-                                Slot& s = it->second.slots[lease.slotIdx];
-                                if (synced)
+                                if (lease.pooled && lease.slotIdx < it->second.slots.size())
                                 {
-                                    s.hasPendingWork = false;
-                                    s.lastStreamId = streamId;
+                                    Slot& s = it->second.slots[lease.slotIdx];
+                                    if (synced)
+                                    {
+                                        s.hasPendingWork = false;
+                                        s.lastStreamId = streamId;
+                                    }
+                                    s.inUse = false;
                                 }
-                                s.inUse = false;
+                                if (it->second.activeLeases > 0)
+                                    --it->second.activeLeases;
                             }
                         }
-                        else
+                        if (!lease.pooled)
                         {
                             if (cudaEventDestroy(lease.doneEvent) != cudaSuccess)
                                 (void)cudaGetLastError();
@@ -357,36 +376,84 @@ namespace
                     if (recErr != cudaSuccess)
                     {
                         (void)cudaGetLastError();
-                        if (lease.pooled)
+                        const bool streamDrained = (cudaStreamSynchronize(stream) == cudaSuccess);
+                        if (!streamDrained)
+                            (void)cudaGetLastError();
                         {
                             std::lock_guard<std::mutex> lock(mtx_);
                             std::unordered_map<unsigned long long, ContextPool>::iterator it = contexts_.find(lease.ctxId);
-                            if (it != contexts_.end() && lease.slotIdx < it->second.slots.size())
-                                it->second.slots[lease.slotIdx].inUse = false;
+                            if (it != contexts_.end())
+                            {
+                                if (lease.pooled && lease.slotIdx < it->second.slots.size())
+                                {
+                                    Slot& s = it->second.slots[lease.slotIdx];
+                                    if (streamDrained)
+                                    {
+                                        s.hasPendingWork = false;
+                                        s.lastStreamId = streamId;
+                                    }
+                                    else
+                                    {
+                                        s.retired = true;
+                                    }
+                                    s.inUse = false;
+                                }
+                                if (it->second.activeLeases > 0)
+                                    --it->second.activeLeases;
+                            }
+                        }
+                        if (!lease.pooled && streamDrained)
+                        {
+                            if (cudaEventDestroy(lease.doneEvent) != cudaSuccess)
+                                (void)cudaGetLastError();
+                            (void)cublasDestroy_v2(lease.handle);
                         }
                         return;
                     }
 
-                    std::lock_guard<std::mutex> lock(mtx_);
-                    std::unordered_map<unsigned long long, ContextPool>::iterator it = contexts_.find(lease.ctxId);
-                    if (it == contexts_.end())
-                        return;
-                    if (lease.pooled)
+                    bool destroyOverflow = false;
                     {
-                        if (lease.slotIdx < it->second.slots.size())
+                        std::lock_guard<std::mutex> lock(mtx_);
+                        std::unordered_map<unsigned long long, ContextPool>::iterator it = contexts_.find(lease.ctxId);
+                        if (it == contexts_.end())
                         {
-                            Slot& s = it->second.slots[lease.slotIdx];
-                            s.lastStreamId = streamId;
-                            s.hasPendingWork = true;
-                            s.inUse = false;
+                            destroyOverflow = !lease.pooled;
+                        }
+                        else
+                        {
+                            if (lease.pooled)
+                            {
+                                if (lease.slotIdx < it->second.slots.size())
+                                {
+                                    Slot& s = it->second.slots[lease.slotIdx];
+                                    s.lastStreamId = streamId;
+                                    s.hasPendingWork = true;
+                                    s.inUse = false;
+                                }
+                            }
+                            else
+                            {
+                                OverflowEntry ov;
+                                ov.handle = lease.handle;
+                                ov.doneEvent = lease.doneEvent;
+                                it->second.retiring.push_back(ov);
+                            }
+                            if (it->second.activeLeases > 0)
+                                --it->second.activeLeases;
                         }
                     }
-                    else
+                    if (destroyOverflow)
                     {
-                        OverflowEntry ov;
-                        ov.handle = lease.handle;
-                        ov.doneEvent = lease.doneEvent;
-                        it->second.retiring.push_back(ov);
+                        if (cudaStreamSynchronize(stream) == cudaSuccess)
+                        {
+                            if (cudaEventDestroy(lease.doneEvent) != cudaSuccess)
+                                (void)cudaGetLastError();
+                            (void)cublasDestroy_v2(lease.handle);
+                        }
+                        else
+                        {
+                            (void)cudaGetLastError();
+                        }
                     }
                 }
                 catch (...)
@@ -402,6 +469,7 @@ namespace
                 unsigned long long lastStreamId;
                 bool hasPendingWork;
                 bool inUse;
+                bool retired;
             };
 
             struct OverflowEntry
@@ -413,10 +481,25 @@ namespace
             struct ContextPool
             {
                 uint64_t lastUseSeq;
+                size_t activeLeases;
                 std::vector<Slot> slots;
                 std::vector<OverflowEntry> retiring;
-                ContextPool() : lastUseSeq(0) {}
+                ContextPool() : lastUseSeq(0), activeLeases(0) {}
             };
+
+            static Lease takeSlotLocked(ContextPool& ctx, unsigned long long ctxId, size_t idx)
+            {
+                Slot& s = ctx.slots[idx];
+                s.inUse = true;
+                ++ctx.activeLeases;
+                Lease lease;
+                lease.ctxId = ctxId;
+                lease.slotIdx = idx;
+                lease.handle = s.handle;
+                lease.doneEvent = s.doneEvent;
+                lease.pooled = true;
+                return lease;
+            }
 
             CublasHandlePool() : useSeq_(0) {}
 
@@ -432,7 +515,7 @@ namespace
                     for (std::unordered_map<unsigned long long, ContextPool>::iterator it = contexts_.begin();
                          it != contexts_.end(); ++it)
                     {
-                        if (it->first == ctxId)
+                        if (it->first == ctxId || it->second.activeLeases > 0)
                             continue;
                         bool anyInUse = false;
                         for (size_t i = 0; i < it->second.slots.size(); ++i)
