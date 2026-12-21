@@ -52,6 +52,9 @@
 
 #include <cub/cub.cuh>
 #include <vector>
+#if defined(_MSC_VER) && defined(_M_ARM64)
+#include <intrin.h>
+#endif
 #include "opencv2/core/cuda/warp_shuffle.hpp"
 
 #include "wavelet_matrix_multi.cuh"
@@ -703,10 +706,7 @@ public:
 
 #if defined(_MSC_VER) && defined(_M_ARM64)
     inline static int bitCount64(uint64_t bits) {
-        bits = bits - ((bits >> 1) & 0x5555555555555555ULL);
-        bits = (bits & 0x3333333333333333ULL) + ((bits >> 2) & 0x3333333333333333ULL);
-        bits = (bits + (bits >> 4)) & 0x0F0F0F0F0F0F0F0FULL;
-        return (int)((bits * 0x0101010101010101ULL) >> 56);
+        return (int)_CountOneBits64(bits);
     }
 #elif _MSC_VER >= 1920 || __INTEL_COMPILER
     inline static int bitCount64(uint64_t bits) {
