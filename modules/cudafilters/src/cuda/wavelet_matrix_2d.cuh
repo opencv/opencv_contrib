@@ -701,7 +701,14 @@ public:
     size_t bv_block_len = 0;
     size_t bv_chunk_len = 0;
 
-#if _MSC_VER >= 1920 || __INTEL_COMPILER
+#if defined(_MSC_VER) && defined(_M_ARM64)
+    inline static int bitCount64(uint64_t bits) {
+        bits = bits - ((bits >> 1) & 0x5555555555555555ULL);
+        bits = (bits & 0x3333333333333333ULL) + ((bits >> 2) & 0x3333333333333333ULL);
+        bits = (bits + (bits >> 4)) & 0x0F0F0F0F0F0F0F0FULL;
+        return (int)((bits * 0x0101010101010101ULL) >> 56);
+    }
+#elif _MSC_VER >= 1920 || __INTEL_COMPILER
     inline static int bitCount64(uint64_t bits) {
         return (int)_mm_popcnt_u64(bits);
     }
