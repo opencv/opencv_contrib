@@ -120,7 +120,8 @@ TEST( Features2d_DescriptorExtractor_SURF_OCL, regression )
     if(cv::ocl::useOpenCL())
     {
         CV_DescriptorExtractorTest<L2<float> > test( "descriptor-surf_ocl",  0.05f,
-                                                    SURF::create() );
+                                                    SURF::create(), L2<float>(),
+                                                    Ptr<FeatureDetector>(), true );
         test.safe_run();
     }
     cv::ocl::setUseOpenCL(useOCL);
