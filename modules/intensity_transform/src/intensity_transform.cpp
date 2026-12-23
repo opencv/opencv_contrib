@@ -47,7 +47,7 @@ void contrastStretching(const Mat input, Mat& output, const int r1, const int s1
     {
         if (i <= r1)
         {
-            table[i] = saturate_cast<uchar>(((float)s1 / (float)r1) * i);
+            table[i] = saturate_cast<uchar>(r1 == 0 ? (float)s1 : ((float)s1 / (float)r1) * i);
         }
         else if (r1 < i && i <= r2)
         {
