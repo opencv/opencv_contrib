@@ -151,8 +151,8 @@ TEST(Resize, Upscale)
     {
         for (int x = 0; x < mapx.cols; ++x)
         {
-            mapx.at<float>(y, x) = static_cast<float>(x / 2);
-            mapy.at<float>(y, x) = static_cast<float>(y / 2);
+            mapx.at<float>(y, x) = x * 0.5f;
+            mapy.at<float>(y, x) = y * 0.5f;
         }
     }
 
@@ -162,6 +162,91 @@ TEST(Resize, Upscale)
     GpuMat_<float> dst2 = remap_(interCubic(brdReplicate(d_src)), d_mapx, d_mapy);
 
     EXPECT_MAT_NEAR(dst1, dst2, 0.0);
+}
+
+TEST(Resize, UpscaleCubicKnownValue)
+{
+    Mat src = Mat::zeros(8, 8, CV_32FC1);
+    src.at<float>(2, 2) = 1.0f;
+
+    GpuMat_<float> d_src(src);
+    Texture<float> tex_src(d_src);
+    GpuMat_<float> d_dst = resize_(interCubic(tex_src), 2.0f, 2.0f);
+
+    Mat dst;
+    d_dst.download(dst);
+    EXPECT_NEAR(81.0f / 256.0f, dst.at<float>(5, 5), 1e-6f);
+}
+
+TEST(Remap, CubicExtremeCoords)
+{
+    Mat src(3, 5, CV_32FC1);
+    for (int y = 0; y < src.rows; ++y)
+    {
+        for (int x = 0; x < src.cols; ++x)
+        {
+            src.at<float>(y, x) = static_cast<float>(10 * y + x + 1);
+        }
+    }
+
+    const float inf = std::numeric_limits<float>::infinity();
+    const float qnan = std::numeric_limits<float>::quiet_NaN();
+    struct SampleCase
+    {
+        float x;
+        float y;
+        float expConst;
+        float expRepl;
+        float expWrap;
+    };
+    const SampleCase cases[] = {
+        { 16777216.0f,   1.0f, 42.f, 15.f, 12.f},
+        { 1073741760.0f, 1.0f, 42.f, 15.f, 11.f},
+        { 1073741824.0f, 1.0f, 42.f, 15.f, 15.f},
+        { 1073741952.0f, 1.0f, 42.f, 15.f, 15.f},
+        {-1073741952.0f, 1.0f, 42.f, 11.f, 12.f},
+        { 2147483648.0f, 1.0f, 42.f, 15.f, 15.f},
+        { inf,           1.0f, 42.f, 15.f, 15.f},
+        {-inf,           1.0f, 42.f, 11.f, 12.f},
+        { 2.0f,          inf,  42.f, 23.f, 13.f},
+        { 2.0f,         -inf,  42.f,  3.f, 23.f},
+        { qnan,          inf,   0.f,  0.f,  0.f},
+        { inf,           qnan,  0.f,  0.f,  0.f},
+        { qnan,          1.0f,  0.f,  0.f,  0.f},
+        { 2.0f,          qnan,  0.f,  0.f,  0.f}
+    };
+    const int n = static_cast<int>(sizeof(cases) / sizeof(cases[0]));
+
+    Mat mapx(1, n, CV_32FC1), mapy(1, n, CV_32FC1);
+    for (int k = 0; k < n; ++k)
+    {
+        mapx.at<float>(0, k) = cases[k].x;
+        mapy.at<float>(0, k) = cases[k].y;
+    }
+
+    GpuMat_<float> d_src(src), d_mapx(mapx), d_mapy(mapy);
+    Mat actual;
+
+    GpuMat_<float> d_const = remap_(interCubic(brdConstant(d_src, 42.0f)), d_mapx, d_mapy);
+    d_const.download(actual);
+    ASSERT_EQ(CV_32FC1, actual.type());
+    ASSERT_EQ(Size(n, 1), actual.size());
+    for (int k = 0; k < n; ++k)
+        EXPECT_EQ(cases[k].expConst, actual.at<float>(0, k)) << "CONSTANT sample " << k;
+
+    GpuMat_<float> d_repl = remap_(interCubic(brdReplicate(d_src)), d_mapx, d_mapy);
+    d_repl.download(actual);
+    ASSERT_EQ(CV_32FC1, actual.type());
+    ASSERT_EQ(Size(n, 1), actual.size());
+    for (int k = 0; k < n; ++k)
+        EXPECT_EQ(cases[k].expRepl, actual.at<float>(0, k)) << "REPLICATE sample " << k;
+
+    GpuMat_<float> d_wrap = remap_(interCubic(brdWrap(d_src)), d_mapx, d_mapy);
+    d_wrap.download(actual);
+    ASSERT_EQ(CV_32FC1, actual.type());
+    ASSERT_EQ(Size(n, 1), actual.size());
+    for (int k = 0; k < n; ++k)
+        EXPECT_EQ(cases[k].expWrap, actual.at<float>(0, k)) << "WRAP sample " << k;
 }
 
 TEST(Resize, Downscale)
