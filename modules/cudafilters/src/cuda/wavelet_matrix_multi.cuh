@@ -109,7 +109,7 @@ __global__ void WaveletMatrixMultiCu4G_UpSweep_gpu(const SrcT mask, const uint16
 
     __shared__ uint4 nsum_count_sh[ThreadsDimY];
     __shared__ IdxType pre_sum_share[2];
-    __shared__ IdxType warp_scan_sums[WARP_SIZE];
+    __shared__ IdxType warp_scan_sums[2][ThreadsDimY];
     __shared__ typename WarpScan::TempStorage s_scanStorage;
     __shared__ typename WarpScanY::TempStorage s_scanStorage2;
     __shared__ typename WarpReduce::TempStorage WarpReduce_temp_storage[ThreadsDimY];
@@ -160,22 +160,23 @@ __global__ void WaveletMatrixMultiCu4G_UpSweep_gpu(const SrcT mask, const uint16
                 my_bits = bits;
             }
         }
+        const int buf_idx = (ka & WARP_SIZE) > 0 ? 1 : 0;
         IdxType t, c = __popc(my_bits);
         WarpScan(s_scanStorage).ExclusiveSum(c, t);
 
         if (threadIdx.x == WARP_SIZE - 1) {
-            warp_scan_sums[threadIdx.y] = c + t;
+            warp_scan_sums[buf_idx][threadIdx.y] = c + t;
         }
         __syncthreads();
-        IdxType pre_sum = pre_sum_share[(ka & WARP_SIZE) > 0];
-        IdxType s = threadIdx.x < ThreadsDimY ? warp_scan_sums[threadIdx.x] : 0;
+        IdxType pre_sum = pre_sum_share[buf_idx];
+        IdxType s = threadIdx.x < ThreadsDimY ? warp_scan_sums[buf_idx][threadIdx.x] : 0;
         WarpScanY(s_scanStorage2).ExclusiveSum(s, s);
 
         s = cv::cuda::device::shfl(s, threadIdx.y, WARP_SIZE);
 
         s += t + pre_sum;
         if (th_idx == THREAD_PER_GRID - 1) {
-            pre_sum_share[(ka & WARP_SIZE) == 0] = s + c;
+            pre_sum_share[1 - buf_idx] = s + c;
         }
         const IdxType bi = ibb + th_idx;
 
@@ -253,6 +254,7 @@ __global__ void WaveletMatrixMultiCu4G_UpSweep_gpu(const SrcT mask, const uint16
                 vo = src_val_cache[(threadIdx.y * (WARP_SIZE - 1) + j) * WARP_SIZE + threadIdx.x];
             }
             if (DST_BUF_SIZE > 0) { // constexpr
+                __syncwarp();
                 for (IdxType j = threadIdx.x; (int)j < DST_BUF_NUM_PER_WARP; j += WARP_SIZE) {
                     if (j >= idx01_num) break;
                     IdxType idx;
@@ -263,6 +265,7 @@ __global__ void WaveletMatrixMultiCu4G_UpSweep_gpu(const SrcT mask, const uint16
                     }
                     dst[idx] = dst_buf[j];
                 }
+                __syncwarp();
             }
         }
     }

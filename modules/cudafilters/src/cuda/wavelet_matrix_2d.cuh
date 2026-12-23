@@ -105,7 +105,7 @@ __global__ void WaveletMatrix2dCu5C_UpSweep_gpu(const SrcT mask, const uint16_t 
     __shared__ uint4 nsum_count_sh[ThreadsDimY];
     __shared__ XYIdxT wm_zero_count_sh[ThreadsDimY];
     __shared__ XYIdxT pre_sum_share[2];
-    __shared__ XYIdxT warp_scan_sums[ThreadsDimY];
+    __shared__ XYIdxT warp_scan_sums[2][ThreadsDimY];
     __shared__ typename WarpScanX::TempStorage s_scanStorage;
     __shared__ typename WarpScanY::TempStorage s_scanStorage2;
     __shared__ typename WarpReduce::TempStorage WarpReduce_temp_storage[ThreadsDimY];
@@ -174,20 +174,21 @@ __global__ void WaveletMatrix2dCu5C_UpSweep_gpu(const SrcT mask, const uint16_t 
             }
         }
 
+        const int buf_idx = (ka & (WARP_SIZE / SRC_CACHE_DIV)) > 0 ? 1 : 0;
         XYIdxT c, t = 0;
         if (threadIdx.y < ThreadsDimY) {
             c = __popc(my_bits);
 
             WarpScanX(s_scanStorage).ExclusiveSum(c, t);
             if (threadIdx.x == WARP_SIZE / SRC_CACHE_DIV - 1) {
-                warp_scan_sums[threadIdx.y] = c + t;
+                warp_scan_sums[buf_idx][threadIdx.y] = c + t;
             }
         }
 
         __syncthreads();
 
-        XYIdxT pre_sum = pre_sum_share[(ka & (WARP_SIZE / SRC_CACHE_DIV)) > 0 ? 1 : 0];
-        XYIdxT s = threadIdx.x < ThreadsDimY ? warp_scan_sums[threadIdx.x] : 0;
+        XYIdxT pre_sum = pre_sum_share[buf_idx];
+        XYIdxT s = threadIdx.x < ThreadsDimY ? warp_scan_sums[buf_idx][threadIdx.x] : 0;
         WarpScanY(s_scanStorage2).ExclusiveSum(s, s);
 
         s = cv::cuda::device::shfl(s, threadIdx.y, WARP_SIZE);
@@ -195,7 +196,7 @@ __global__ void WaveletMatrix2dCu5C_UpSweep_gpu(const SrcT mask, const uint16_t 
 
         if (SRC_CACHE_DIV == 1 || threadIdx.x < WARP_SIZE / SRC_CACHE_DIV) {
             if (th_idx == THREAD_PER_GRID - WARP_SIZE + WARP_SIZE / SRC_CACHE_DIV - 1) {
-                pre_sum_share[(ka & (WARP_SIZE / SRC_CACHE_DIV)) == 0 ? 1 : 0] = s + c;
+                pre_sum_share[1 - buf_idx] = s + c;
             }
             const XYIdxT bi = ibb + threadIdx.y * WARP_SIZE / SRC_CACHE_DIV + threadIdx.x;
             if (bi < size_div_warp) {
@@ -450,6 +451,9 @@ __global__ void WaveletMatrix2dCu5C_first_gpu_multi(const SrcT mask, uint16_t bl
                 if constexpr(CH_NUM > 1) {
                     dsts[c][idx] = v;
                 }
+            }
+            if constexpr(CH_NUM > 1) {
+                __syncwarp();
             }
         }
     }
