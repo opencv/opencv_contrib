@@ -91,8 +91,8 @@ cv::triton::releaseGraphResources().
 [triton-api]: ../include/opencv2/triton.hpp
 [cuda-setup]: ../tutorials/cuda_setup.markdown
 [hip-setup]: ../tutorials/hip_setup.markdown
-[runtime-toolchain]: maintenance.markdown#runtime-toolchain
-[runtime-architecture]: maintenance.markdown#architecture
+[runtime-toolchain]: maintenance.markdown#triton_runtime_toolchain
+[runtime-architecture]: maintenance.markdown#triton_architecture
 <!--
 @endcond
 [resize-numerics]: @ref tutorial_triton_validation

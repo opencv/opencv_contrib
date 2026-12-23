@@ -231,12 +231,12 @@ also accepted; aliases do not add conversions. Depth support is specific to each
 @cond
 -->
 [performance-tests]: validation.markdown#performance-tests
-[resource-cleanup]: maintenance.markdown#cleanup
+[resource-cleanup]: maintenance.markdown#triton_cleanup
 [graph-release]: maintenance.markdown#graph-release
 <!--
 @endcond
 [performance-tests]: @ref triton_performance_tests
-[resource-cleanup]: @ref cleanup
+[resource-cleanup]: @ref triton_cleanup
 [graph-release]: @ref triton_graph_release
 @cond
 -->

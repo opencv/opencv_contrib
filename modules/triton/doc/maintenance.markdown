@@ -1,13 +1,13 @@
 Maintaining the Triton module {#tutorial_triton_maintenance}
 =============================
 
-Navigate to [source and call flow](#source-layout), [terms](#terms),
-[errors](#error-messages), [resource lifetime](#cleanup),
-[compiler/cache](#runtime-toolchain), [generated sources](#generated-hip-sources),
-[adding an operation](#adding-an-operation).
+Navigate to [source and call flow](#triton_source_layout), [terms](#triton_terms),
+[errors](#triton_error_messages), [resource lifetime](#triton_cleanup),
+[compiler/cache](#triton_runtime_toolchain), [generated sources](#triton_generated_hip_sources),
+[adding an operation](#triton_adding_an_operation).
 
-<a id="source-layout"></a>
-Source layout
+<a id="triton_source_layout"></a>
+Source layout {#triton_source_layout}
 -------------
 
 All sources and generation tools needed to build the module are in this
@@ -23,7 +23,7 @@ Describe current behavior in guides and explain invariants in code comments.
 Keep development logs, run reports and build artifacts outside the source tree.
 Generated-source notices and integrity hashes remain with their generated files.
 
-<a id="architecture"></a>
+<a id="triton_architecture"></a>
 Architecture and ownership {#triton_architecture}
 --------------------------
 
@@ -76,8 +76,8 @@ modules before capture. Capture uses the original stream allocator and
 records a table allocation, copy, and free as graph nodes and retains the
 host upload bytes with the recording graph.
 
-<a id="cleanup"></a>
-Asynchronous cleanup and context ownership
+<a id="triton_cleanup"></a>
+Asynchronous cleanup and context ownership {#triton_cleanup}
 -----------------------------------------
 
 An in-flight call retains its modules, device tables and upload host bytes until
@@ -149,7 +149,7 @@ that uses them and until all such executions finish.
 See the [CUDA user object documentation](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/cuda-graphs.html)
 and [HIP graph management API](https://rocm.docs.amd.com/projects/HIP/en/docs-7.2.0/reference/hip_runtime_api/modules/graph_management.html).
 
-<a id="runtime-toolchain"></a>
+<a id="triton_runtime_toolchain"></a>
 Runtime compiler, ABI and cache {#triton_runtime_toolchain}
 -------------------------------
 
@@ -165,7 +165,7 @@ The compile key identifies the source, signature, compile-time parameters,
 launch options, target, compiler distribution and backend toolchain, helper
 content, and driver version. The manifest records the driver used at compilation. The runtime checks
 manifest and binary hashes before loading disk artifacts. An unsupported
-compiler launch ABI is rejected. See [architecture and ownership](#architecture) for table uploads,
+compiler launch ABI is rejected. See [architecture and ownership](#triton_architecture) for table uploads,
 stream dependencies and in-flight ownership.
 
 <a id="runtime-settings"></a>
@@ -253,8 +253,8 @@ and HIP hsaco metadata. Runtime argument types, ordered parameters, warp/block
 geometry and zero scratch requirements are checked before launch. A matching
 version string alone does not validate an incompatible backend or entry ABI.
 
-<a id="generated-hip-sources"></a>
-Generated HIP sources
+<a id="triton_generated_hip_sources"></a>
+Generated HIP sources {#triton_generated_hip_sources}
 ---------------------
 
 Run the local generators from the module directory after changing their inputs:
@@ -273,8 +273,8 @@ in `tools/port_hip_runtime.py`. Edit these sources rather than generated files.
 Preserve layout and alignment guards in the planners and runtime.
 Configure checks reject stale generated files.
 
-<a id="adding-an-operation"></a>
-Adding a new operation
+<a id="triton_adding_an_operation"></a>
+Adding a new operation {#triton_adding_an_operation}
 ----------------------
 
 1. Define supported depths, channels, layouts, modes, output metadata and
@@ -327,8 +327,8 @@ benchmark have their own selection controls. The [validation guide][validation]
 maintains build checks, test commands, performance selection and installed-consumer
 checks.
 
-<a id="terms"></a>
-Terms used in this module
+<a id="triton_terms"></a>
+Terms used in this module {#triton_terms}
 ------------------------
 
 | Term | Meaning here |
@@ -336,7 +336,7 @@ Terms used in this module
 | CPU-compatible GPU kernel | GPU code reproducing the selected CPU algorithm/rounding. The `*_cpu.py` files still execute on the GPU. See the operator numerical guides. |
 | Route | A chosen algorithm branch, such as resize copy, nearest, separable interpolation, integer-area or fractional-area sampling. |
 | Plan | C++ output metadata, coordinate/coefficient tables and launch choices prepared for a request. It is separate from GPU execution; see `src/runtime/provider.hpp`. |
-| Owner | The object keeping a resource alive. Caller image/stream owners and runtime module/table owners have separate [lifetimes](#cleanup). |
+| Owner | The object keeping a resource alive. Caller image/stream owners and runtime module/table owners have separate [lifetimes](#triton_cleanup). |
 | Step / pitch | Bytes from one image row to the next in public views. Kernel `rs` arguments count typed elements, after division by the element size. |
 | DTK / ROCm | HIP toolchains and runtimes from Hygon / AMD respectively. A common HIP API does not imply identical optional queries or targets. |
 | `sm_90` / `gfx936` / `gfx1100` | Compiler architecture targets; `gfx*` does not identify the host machine or establish test coverage. |
@@ -347,8 +347,8 @@ Terms used in this module
 | Guard band | Test-only bytes outside a destination ROI, checked for unintended writes. It is not padding the operation is allowed to overwrite. |
 | FMA / SIMD | Fused multiply-add rounds once; separate multiply/add round twice. SIMD processes lanes together; scalar tails can follow different expression grouping. |
 
-<a id="error-messages"></a>
-Reading an error
+<a id="triton_error_messages"></a>
+Reading an error {#triton_error_messages}
 ----------------
 
 Most private runtime statuses reach the public entry as:
@@ -380,7 +380,7 @@ every exception has a reason suffix. The following names come from
 | `ManifestInvalid` → `manifest_invalid` | Artifact identity/hash/metadata is inconsistent | Check cache permissions and integrity; allow recompilation with a valid toolchain. |
 | `LoadFailed` → `load_failed` | Driver cannot load the device binary | Check actual driver, architecture and compiler ABI compatibility. |
 | `DeviceAlloc` → `device_alloc` | Device allocation or table setup failed | Check available memory and the underlying driver diagnostic. |
-| `LaunchFailed` → `launch_failed` | Submission, event or cleanup operation failed | Check the driver message and [resource-lifetime rules](#cleanup); the suffix alone does not prove a kernel execution fault. |
+| `LaunchFailed` → `launch_failed` | Submission, event or cleanup operation failed | Check the driver message and [resource-lifetime rules](#triton_cleanup); the suffix alone does not prove a kernel execution fault. |
 
 `None` (`none`) is the no-error reason. If the exception says work had already
 been submitted, the output is undefined: preserve the storage until safe
