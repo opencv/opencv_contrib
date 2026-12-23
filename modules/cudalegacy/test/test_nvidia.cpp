@@ -123,6 +123,78 @@ CUDA_TEST_P(NCV, HaarCascadeLoader)
     ASSERT_TRUE(res);
 }
 
+CUDA_TEST_P(NCV, HaarCascadeLoaderPreservesChildNodes)
+{
+    struct TempXml
+    {
+        const std::string path = cv::tempfile(".xml");
+        ~TempXml() { std::remove(path.c_str()); }
+    } xml;
+
+    {
+        std::ofstream file(xml.path.c_str());
+        file << R"xml(<?xml version="1.0"?>
+<opencv_storage>
+<cascade type_id="opencv-haar-classifier">
+  <size>20 20</size>
+  <stages><_>
+    <trees>
+      <_>
+        <_>
+          <feature><rects><_>0 0 4 4 -1.</_><_>0 0 2 4 2.</_></rects><tilted>0</tilted></feature>
+          <threshold>0.125</threshold><left_val>-1.</left_val><right_node>1</right_node>
+        </_>
+        <_>
+          <feature><rects><_>0 0 4 4 -1.</_><_>0 0 2 4 2.</_></rects><tilted>0</tilted></feature>
+          <threshold>0.25</threshold><left_val>-1.</left_val><right_val>1.</right_val>
+        </_>
+      </_>
+      <_>
+        <_>
+          <feature><rects><_>0 0 4 4 -1.</_><_>0 0 2 4 2.</_></rects><tilted>0</tilted></feature>
+          <threshold>0.375</threshold><left_node>1</left_node><right_val>1.</right_val>
+        </_>
+        <_>
+          <feature><rects><_>0 0 4 4 -1.</_><_>0 0 2 4 2.</_></rects><tilted>0</tilted></feature>
+          <threshold>0.5</threshold><left_val>-1.</left_val><right_val>1.</right_val>
+        </_>
+      </_>
+    </trees>
+    <stage_threshold>0.</stage_threshold>
+  </_></stages>
+</cascade>
+</opencv_storage>
+)xml";
+        file.close();
+        ASSERT_TRUE(file.good());
+    }
+
+    Ncv32u numStages = 0, numNodes = 0, numFeatures = 0;
+    ASSERT_EQ(NCV_SUCCESS, ncvHaarGetClassifierSize(xml.path, numStages, numNodes, numFeatures));
+    ASSERT_EQ(1u, numStages);
+    ASSERT_EQ(4u, numNodes);
+    ASSERT_EQ(8u, numFeatures);
+
+    NCVMemNativeAllocator allocator(NCVMemoryTypeHostPinned, 16);
+    NCVVectorAlloc<HaarStage64> stages(allocator, numStages);
+    NCVVectorAlloc<HaarClassifierNode128> nodes(allocator, numNodes);
+    NCVVectorAlloc<HaarFeature64> features(allocator, numFeatures);
+    HaarClassifierCascadeDescriptor cascade;
+    ASSERT_EQ(NCV_SUCCESS, ncvHaarLoadFromFile_host(xml.path, cascade, stages, nodes, features));
+    ASSERT_EQ(2u, cascade.NumClassifierRootNodes);
+
+    // NCV stores all roots first, followed by the child nodes in tree order.
+    HaarClassifierNode128* treeNodes = nodes.ptr();
+    ASSERT_FALSE(treeNodes[0].getFeatureDesc().isRightNodeLeaf());
+    ASSERT_FALSE(treeNodes[1].getFeatureDesc().isLeftNodeLeaf());
+    EXPECT_EQ(2u, treeNodes[0].getRightNodeDesc().getNextNodeOffset());
+    EXPECT_EQ(3u, treeNodes[1].getLeftNodeDesc().getNextNodeOffset());
+    EXPECT_FLOAT_EQ(0.25f, treeNodes[2].getThreshold());
+    EXPECT_FLOAT_EQ(0.5f, treeNodes[3].getThreshold());
+    EXPECT_TRUE(treeNodes[2].getFeatureDesc().isRightNodeLeaf());
+    EXPECT_TRUE(treeNodes[3].getFeatureDesc().isLeftNodeLeaf());
+}
+
 CUDA_TEST_P(NCV, HaarCascadeApplication)
 {
     bool res = nvidia_NCV_Haar_Cascade_Application(_path, nvidiaTestOutputLevel);

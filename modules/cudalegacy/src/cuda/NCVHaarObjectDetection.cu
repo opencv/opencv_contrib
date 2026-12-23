@@ -1902,104 +1902,106 @@ static NCVStatus loadFromXML(const cv::String &filename,
 
         for (; it1 != it1_end; ++it1) // by trees
         {
-            cv::FileNode tree = *it1;
-            Ncv32u nodeId = (size_t)0;
-            HaarClassifierNode128 curNode;
-
-            curNode.setThreshold((float)tree[0][CUDA_CC_THRESHOLD]);
-
-            NcvBool bIsLeftNodeLeaf = false;
-            NcvBool bIsRightNodeLeaf = false;
-
-            HaarClassifierNodeDescriptor32 nodeLeft;
-
-            cv::FileNode leftNode = tree[0][CUDA_CC_LEFT_NODE];
-
-            if (leftNode.fs == NULL)
+            const cv::FileNode tree = *it1;
+            const size_t nonRootBase = h_TmpClassifierNotRootNodes.size();
+            for (int nodeId = 0; nodeId < static_cast<int>(tree.size()); ++nodeId)
             {
-                Ncv32f leftVal = tree[0][CUDA_CC_LEFT_VAL];
-                ncvStat = nodeLeft.create(leftVal);
-                ncvAssertReturn(ncvStat == NCV_SUCCESS, ncvStat);
-                bIsLeftNodeLeaf = true;
-            }
-            else
-            {
-                Ncv32u leftNodeOffset = (int)tree[0][CUDA_CC_LEFT_NODE];
-                nodeLeft.create((Ncv32u)(h_TmpClassifierNotRootNodes.size() + leftNodeOffset - 1));
-                haar.bHasStumpsOnly = false;
-            }
+                const cv::FileNode node = tree[nodeId];
+                HaarClassifierNode128 curNode;
 
-            curNode.setLeftNodeDesc(nodeLeft);
+                curNode.setThreshold((float)node[CUDA_CC_THRESHOLD]);
 
-            HaarClassifierNodeDescriptor32 nodeRight;
-            cv::FileNode rightNode = tree[0][CUDA_CC_RIGHT_NODE];
+                NcvBool bIsLeftNodeLeaf = false;
+                NcvBool bIsRightNodeLeaf = false;
 
-            if (rightNode.fs == NULL)
-            {
-                Ncv32f rightVal = tree[0][CUDA_CC_RIGHT_VAL];
-                ncvStat = nodeRight.create(rightVal);
-                ncvAssertReturn(ncvStat == NCV_SUCCESS, ncvStat);
-                bIsRightNodeLeaf = true;
-            }
-            else
-            {
-                Ncv32u rightNodeOffset = (int)tree[0][CUDA_CC_RIGHT_NODE];
-                nodeRight.create((Ncv32u)(h_TmpClassifierNotRootNodes.size() + rightNodeOffset - 1));
-                haar.bHasStumpsOnly = false;
-            }
+                HaarClassifierNodeDescriptor32 nodeLeft;
 
-            curNode.setRightNodeDesc(nodeRight);
+                cv::FileNode leftNode = node[CUDA_CC_LEFT_NODE];
 
-            cv::FileNode fnFeature = tree[0][CUDA_CC_FEATURE];
-            Ncv32u tiltedVal = (int)fnFeature[CUDA_CC_TILTED];
-            haar.bNeedsTiltedII = (tiltedVal != 0);
+                if (leftNode.fs == NULL)
+                {
+                    Ncv32f leftVal = node[CUDA_CC_LEFT_VAL];
+                    ncvStat = nodeLeft.create(leftVal);
+                    ncvAssertReturn(ncvStat == NCV_SUCCESS, ncvStat);
+                    bIsLeftNodeLeaf = true;
+                }
+                else
+                {
+                    Ncv32u leftNodeOffset = (int)node[CUDA_CC_LEFT_NODE];
+                    nodeLeft.create((Ncv32u)(nonRootBase + leftNodeOffset - 1));
+                    haar.bHasStumpsOnly = false;
+                }
 
-            cv::FileNodeIterator it2 = fnFeature[CUDA_CC_RECT].begin(), it2_end = fnFeature[CUDA_CC_RECT].end();
+                curNode.setLeftNodeDesc(nodeLeft);
 
-            Ncv32u featureId = 0;
-            for (; it2 != it2_end; ++it2) // by feature
-            {
-                cv::FileNode rect = *it2;
+                HaarClassifierNodeDescriptor32 nodeRight;
+                cv::FileNode rightNode = node[CUDA_CC_RIGHT_NODE];
 
-                Ncv32u rectX = (int)rect[RECT_X_IDX];
-                Ncv32u rectY = (int)rect[RECT_Y_IDX];
-                Ncv32u rectWidth = (int)rect[RECT_W_IDX];
-                Ncv32u rectHeight = (int)rect[RECT_H_IDX];
+                if (rightNode.fs == NULL)
+                {
+                    Ncv32f rightVal = node[CUDA_CC_RIGHT_VAL];
+                    ncvStat = nodeRight.create(rightVal);
+                    ncvAssertReturn(ncvStat == NCV_SUCCESS, ncvStat);
+                    bIsRightNodeLeaf = true;
+                }
+                else
+                {
+                    Ncv32u rightNodeOffset = (int)node[CUDA_CC_RIGHT_NODE];
+                    nodeRight.create((Ncv32u)(nonRootBase + rightNodeOffset - 1));
+                    haar.bHasStumpsOnly = false;
+                }
 
-                Ncv32f rectWeight = (float)rect[RECT_WEIGHT_IDX];
+                curNode.setRightNodeDesc(nodeRight);
 
-                if (rectWeight == 0)
-                    break;
+                cv::FileNode fnFeature = node[CUDA_CC_FEATURE];
+                Ncv32u tiltedVal = (int)fnFeature[CUDA_CC_TILTED];
+                haar.bNeedsTiltedII = (tiltedVal != 0);
 
-                HaarFeature64 curFeature;
-                ncvStat = curFeature.setRect(rectX, rectY, rectWidth, rectHeight, haar.ClassifierSize.width, haar.ClassifierSize.height);
-                curFeature.setWeight(rectWeight);
+                cv::FileNodeIterator it2 = fnFeature[CUDA_CC_RECT].begin(), it2_end = fnFeature[CUDA_CC_RECT].end();
+
+                Ncv32u featureId = 0;
+                for (; it2 != it2_end; ++it2) // by feature
+                {
+                    cv::FileNode rect = *it2;
+
+                    Ncv32u rectX = (int)rect[RECT_X_IDX];
+                    Ncv32u rectY = (int)rect[RECT_Y_IDX];
+                    Ncv32u rectWidth = (int)rect[RECT_W_IDX];
+                    Ncv32u rectHeight = (int)rect[RECT_H_IDX];
+
+                    Ncv32f rectWeight = (float)rect[RECT_WEIGHT_IDX];
+
+                    if (rectWeight == 0)
+                        break;
+
+                    HaarFeature64 curFeature;
+                    ncvStat = curFeature.setRect(rectX, rectY, rectWidth, rectHeight, haar.ClassifierSize.width, haar.ClassifierSize.height);
+                    curFeature.setWeight(rectWeight);
+                    ncvAssertReturn(NCV_SUCCESS == ncvStat, ncvStat);
+
+                    haarFeatures.push_back(curFeature);
+                    featureId++;
+                }
+
+                HaarFeatureDescriptor32 tmpFeatureDesc;
+                ncvStat = tmpFeatureDesc.create(haar.bNeedsTiltedII, bIsLeftNodeLeaf, bIsRightNodeLeaf,
+                    featureId, static_cast<Ncv32u>(haarFeatures.size()) - featureId);
                 ncvAssertReturn(NCV_SUCCESS == ncvStat, ncvStat);
+                curNode.setFeatureDesc(tmpFeatureDesc);
 
-                haarFeatures.push_back(curFeature);
-                featureId++;
+                if (!nodeId)
+                {
+                    //root node
+                    haarClassifierNodes.push_back(curNode);
+                    curMaxTreeDepth = 1;
+                }
+                else
+                {
+                    //other node
+                    h_TmpClassifierNotRootNodes.push_back(curNode);
+                    curMaxTreeDepth++;
+                }
             }
-
-            HaarFeatureDescriptor32 tmpFeatureDesc;
-            ncvStat = tmpFeatureDesc.create(haar.bNeedsTiltedII, bIsLeftNodeLeaf, bIsRightNodeLeaf,
-                featureId, static_cast<Ncv32u>(haarFeatures.size()) - featureId);
-            ncvAssertReturn(NCV_SUCCESS == ncvStat, ncvStat);
-            curNode.setFeatureDesc(tmpFeatureDesc);
-
-            if (!nodeId)
-            {
-                //root node
-                haarClassifierNodes.push_back(curNode);
-                curMaxTreeDepth = 1;
-            }
-            else
-            {
-                //other node
-                h_TmpClassifierNotRootNodes.push_back(curNode);
-                curMaxTreeDepth++;
-            }
-
-            nodeId++;
         }
 
         curStage.setNumClassifierRootNodes((Ncv32u)fnTrees.size());
