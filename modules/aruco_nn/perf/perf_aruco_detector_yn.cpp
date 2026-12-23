@@ -1,0 +1,78 @@
+// This file is part of OpenCV project.
+// It is subject to the license terms in the LICENSE file found in the top-level directory
+// of this distribution and at http://opencv.org/license.html.
+
+#include "perf_precomp.hpp"
+
+namespace opencv_test { namespace {
+
+#ifdef HAVE_OPENCV_DNN
+
+using namespace cv::aruco;
+using namespace cv::aruco_nn;
+
+static String perfModel(const char* name)
+{
+    String p = findDataFile(String("dnn/onnx/models/") + name, false);
+    if (p.empty())
+        throw SkipTestException(String(name) + " is not found in testdata");
+    return p;
+}
+
+static void pastePerfMarker(Mat& canvas, const Dictionary& dict, int id,
+                            Point topLeft, int side)
+{
+    Mat marker;
+    generateImageMarker(dict, id, side, marker, 1);
+    Mat roi = canvas(Rect(topLeft.x, topLeft.y, side, side));
+    cvtColor(marker, roi, COLOR_GRAY2BGR);
+}
+
+static Mat makeCanvas(int width, int height, int side)
+{
+    Mat canvas(height, width, CV_8UC3, Scalar::all(255));
+    const Dictionary dict = getPredefinedDictionary(DICT_4X4_50);
+    const int step = std::max(side * 3, 320);
+    for (int y = side; y + side < height; y += step)
+        for (int x = side; x + side < width; x += step)
+            pastePerfMarker(canvas, dict, (x + y) % 50, Point(x, y), side);
+    return canvas;
+}
+
+static Ptr<ArucoDetectorYN> makePerfDetector()
+{
+    return ArucoDetectorYN::create(perfModel("aruco_yunet_w32.onnx"),
+                                   perfModel("aruco_corner_hm_int8.onnx"),
+                                   perfModel("aruco_decoder_md64.onnx"),
+                                   getPredefinedDictionary(DICT_4X4_50));
+}
+
+PERF_TEST(ArucoDetectorYN, detect_960)
+{
+    Ptr<ArucoDetectorYN> det = makePerfDetector();
+    Mat img = makeCanvas(1920, 1080, 80);
+    std::vector<std::vector<Point2f>> corners;
+    std::vector<int> ids;
+    std::vector<std::vector<Point2f>> rejected;
+
+    declare.in(img);
+    TEST_CYCLE() det->detectMarkers(img, corners, ids, rejected);
+    SANITY_CHECK_NOTHING();
+}
+
+PERF_TEST(ArucoDetectorYN, detect_1280)
+{
+    Ptr<ArucoDetectorYN> det = makePerfDetector();
+    Mat img = makeCanvas(3840, 2160, 96);
+    std::vector<std::vector<Point2f>> corners;
+    std::vector<int> ids;
+    std::vector<std::vector<Point2f>> rejected;
+
+    declare.in(img);
+    TEST_CYCLE() det->detectMarkers(img, corners, ids, rejected);
+    SANITY_CHECK_NOTHING();
+}
+
+#endif  // HAVE_OPENCV_DNN
+
+}}  // namespace
