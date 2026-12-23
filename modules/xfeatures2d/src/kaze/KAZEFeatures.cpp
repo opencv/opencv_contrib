@@ -194,7 +194,8 @@ void KAZEFeatures::Feature_Detection(std::vector<KeyPoint>& kpts)
 class MultiscaleDerivativesKAZEInvoker : public ParallelLoopBody
 {
 public:
-    explicit MultiscaleDerivativesKAZEInvoker(std::vector<TEvolution>& ev) : evolution_(&ev)
+    explicit MultiscaleDerivativesKAZEInvoker(std::vector<TEvolution>& ev, bool second_order = true)
+        : evolution_(&ev), second_order_(second_order)
     {
     }
 
@@ -205,30 +206,35 @@ public:
         {
             compute_scharr_derivatives(evolution[i].Lsmooth, evolution[i].Lx, 1, 0, evolution[i].sigma_size);
             compute_scharr_derivatives(evolution[i].Lsmooth, evolution[i].Ly, 0, 1, evolution[i].sigma_size);
-            compute_scharr_derivatives(evolution[i].Lx, evolution[i].Lxx, 1, 0, evolution[i].sigma_size);
-            compute_scharr_derivatives(evolution[i].Ly, evolution[i].Lyy, 0, 1, evolution[i].sigma_size);
-            compute_scharr_derivatives(evolution[i].Lx, evolution[i].Lxy, 0, 1, evolution[i].sigma_size);
+            if (second_order_)
+            {
+                compute_scharr_derivatives(evolution[i].Lx, evolution[i].Lxx, 1, 0, evolution[i].sigma_size);
+                compute_scharr_derivatives(evolution[i].Ly, evolution[i].Lyy, 0, 1, evolution[i].sigma_size);
+                compute_scharr_derivatives(evolution[i].Lx, evolution[i].Lxy, 0, 1, evolution[i].sigma_size);
+
+                evolution[i].Lxx = evolution[i].Lxx*((evolution[i].sigma_size)*(evolution[i].sigma_size));
+                evolution[i].Lxy = evolution[i].Lxy*((evolution[i].sigma_size)*(evolution[i].sigma_size));
+                evolution[i].Lyy = evolution[i].Lyy*((evolution[i].sigma_size)*(evolution[i].sigma_size));
+            }
 
             evolution[i].Lx = evolution[i].Lx*((evolution[i].sigma_size));
             evolution[i].Ly = evolution[i].Ly*((evolution[i].sigma_size));
-            evolution[i].Lxx = evolution[i].Lxx*((evolution[i].sigma_size)*(evolution[i].sigma_size));
-            evolution[i].Lxy = evolution[i].Lxy*((evolution[i].sigma_size)*(evolution[i].sigma_size));
-            evolution[i].Lyy = evolution[i].Lyy*((evolution[i].sigma_size)*(evolution[i].sigma_size));
         }
     }
 
 private:
     std::vector<TEvolution>*  evolution_;
+    bool second_order_;
 };
 
 /* ************************************************************************* */
 /**
  * @brief This method computes the multiscale derivatives for the nonlinear scale space
  */
-void KAZEFeatures::Compute_Multiscale_Derivatives(void)
+void KAZEFeatures::Compute_Multiscale_Derivatives(bool second_order)
 {
     parallel_for_(Range(0, (int)evolution_.size()),
-                                        MultiscaleDerivativesKAZEInvoker(evolution_));
+                                        MultiscaleDerivativesKAZEInvoker(evolution_, second_order));
 }
 
 
