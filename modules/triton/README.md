@@ -44,10 +44,10 @@ assumes the environment is ready; a source build takes additional time.
 | First-use problem | What to check |
 |---|---|
 | `cv.triton` is missing | Check `cv2.__file__` and the native extension; select the installation built with Triton and Python bindings. |
-| `toolchain_unavailable` | A cache miss needs the selected Python interpreter with Triton 3.6.0; check [compiler selection](doc/maintenance.markdown#runtime-toolchain). |
+| `toolchain_unavailable` | A cache miss needs the selected Python interpreter with Triton 3.6.0; check [compiler selection](doc/maintenance.markdown#triton_runtime_toolchain). |
 | `depth_or_channels` or `interpolation` | Check the operation's supported type, channel count, mode or conversion code below. Unsupported requests raise, with no automatic fallback. |
 
-See [error messages](doc/maintenance.markdown#error-messages) for layout, device,
+See [error messages](doc/maintenance.markdown#triton_error_messages) for layout, device,
 cache and compilation errors.
 
 ## Capabilities and interfaces
@@ -84,7 +84,7 @@ every later graph replay that uses them.
 `CUDA` and `HIP` select runtime backends; DTK and ROCm are HIP toolchains, and
 `sm_90`/`gfx*` identify compiler targets. These are supported interface/configuration
 examples, not a claim that every listed machine or revision has passed tests.
-See the [terms](doc/maintenance.markdown#terms) and backend tutorials for details.
+See the [terms](doc/maintenance.markdown#triton_terms) and backend tutorials for details.
 HIP GpuMat numerical calls raise catchable `StsNotImplemented`; no HIP Python
 device-buffer wrapper is provided.
 

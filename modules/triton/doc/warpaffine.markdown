@@ -149,8 +149,8 @@ assume that native CUDA transparent-border behavior is equivalent.
 @cond
 -->
 [triton-api]: ../include/opencv2/triton.hpp
-[runtime-toolchain]: maintenance.markdown#runtime-toolchain
-[runtime-architecture]: maintenance.markdown#architecture
+[runtime-toolchain]: maintenance.markdown#triton_runtime_toolchain
+[runtime-architecture]: maintenance.markdown#triton_architecture
 <!--
 @endcond
 [triton-api]: @ref triton

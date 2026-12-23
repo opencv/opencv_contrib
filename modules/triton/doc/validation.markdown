@@ -1,8 +1,8 @@
 Building and checking a Triton contribution {#tutorial_triton_validation}
 =========================================
 
-Choose a check: [source controls](#cpu-only-source-checks), [module off](#module-off),
-[device builds](#enabled-cuda-and-hip), [installed applications](#installed-application-checks).
+Choose a check: [source controls](#triton_cpu_only_source_checks), [module off](#triton_module_off),
+[device builds](#triton_enabled_cuda_and_hip), [installed applications](#triton_installed_application_checks).
 
 These are explicit checks, not automatic first-use actions. Use the same paired
 OpenCV/contrib source snapshot throughout and save commands, environment, source
@@ -27,8 +27,8 @@ be updated through their included generators and checked for consistency rather
 than reformatted separately. Documentation generation is a separate check; state
 whether it covers the module pages or the complete OpenCV website.
 
-<a id="cpu-only-source-checks"></a>
-CPU-only source checks
+<a id="triton_cpu_only_source_checks"></a>
+CPU-only source checks {#triton_cpu_only_source_checks}
 ----------------------
 
 On Linux with Python 3 and a C++17 compiler, from the contrib root:
@@ -62,8 +62,8 @@ The bytewise helper is shared by CUDA ROI checks and common CUDA/HIP
 fixtures. An expected guard image is constructed at the actual destination type;
 16U data is never interpreted as float.
 
-<a id="module-off"></a>
-Module off
+<a id="triton_module_off"></a>
+Module off {#triton_module_off}
 ----------
 
 Use a new out-of-source directory. Here `OPENCV_SRC`, `CONTRIB_SRC` and `BUILD_OFF`
@@ -85,8 +85,8 @@ from this module introducing a dependency. To verify absence of a module probe,
 set `TRITON_PYTHON_EXECUTABLE` to a logging stub in this off-only build and verify
 it was never invoked. Do not use that stub in enabled builds.
 
-<a id="enabled-cuda-and-hip"></a>
-Enabled CUDA and HIP
+<a id="triton_enabled_cuda_and_hip"></a>
+Enabled CUDA and HIP {#triton_enabled_cuda_and_hip}
 --------------------
 
 Use separate build/install directories, standard `BUILD_TESTS`,
@@ -200,8 +200,8 @@ same-device measurements for speedup ratios. A cold-call measurement should stat
 whether both artifact and nested compiler caches were empty. The runtime cache
 layout is documented in the [compiler/cache guide][runtime-toolchain].
 
-<a id="installed-application-checks"></a>
-Installed application checks
+<a id="triton_installed_application_checks"></a>
+Installed application checks {#triton_installed_application_checks}
 ----------------------------
 
 Verify `cv2.__file__`, actual loaded OpenCV libraries and runtime resources are
@@ -224,7 +224,7 @@ operation and backend it exercised.
 -->
 [cuda-setup]: ../tutorials/cuda_setup.markdown
 [hip-setup]: ../tutorials/hip_setup.markdown
-[runtime-toolchain]: maintenance.markdown#runtime-toolchain
+[runtime-toolchain]: maintenance.markdown#triton_runtime_toolchain
 <!--
 @endcond
 [cuda-setup]: @ref tutorial_triton_cuda_first_use
