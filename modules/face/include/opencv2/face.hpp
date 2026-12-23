@@ -382,5 +382,6 @@ protected:
 #include "opencv2/face/facemarkAAM.hpp"
 #include "opencv2/face/face_alignment.hpp"
 #include "opencv2/face/mace.hpp"
+#include "opencv2/face/weberface.hpp"
 
 #endif // __OPENCV_FACE_HPP__
