@@ -41,6 +41,11 @@
 //M*/
 
 #include "test_precomp.hpp"
+
+#if defined(__GLIBC__)
+#include <pthread.h>
+#endif
+
 namespace opencv_test {
     namespace {
 
@@ -587,6 +592,10 @@ struct CheckParams : SetDevice
 };
 
 struct Seek : SetDevice
+{
+};
+
+struct ReleaseReader : SetDevice
 {
 };
 
@@ -1217,6 +1226,54 @@ CUDA_TEST_P(Seek, Reader)
     ASSERT_EQ(iFrame, static_cast<double>(firstFrameIdx+1));
 }
 
+#if defined(__GLIBC__)
+// Sets a default thread stack size for threads created after construction,
+// restoring the previous default on destruction.
+class ScopedDefaultThreadStackSize
+{
+public:
+    explicit ScopedDefaultThreadStackSize(size_t stackSize)
+    {
+        saved_ = pthread_getattr_default_np(&savedAttr_) == 0;
+        pthread_attr_t attr;
+        pthread_attr_init(&attr);
+        pthread_attr_setstacksize(&attr, stackSize);
+        pthread_setattr_default_np(&attr);
+        pthread_attr_destroy(&attr);
+    }
+    ~ScopedDefaultThreadStackSize()
+    {
+        if (saved_)
+        {
+            pthread_setattr_default_np(&savedAttr_);
+            pthread_attr_destroy(&savedAttr_);
+        }
+    }
+private:
+    pthread_attr_t savedAttr_;
+    bool saved_ = false;
+};
+#endif
+
+// Destroying a VideoReader joins its demuxing thread; the thread handle must
+// not be used after that (e.g. by pthread_detach).
+CUDA_TEST_P(ReleaseReader, Reader)
+{
+    const std::string inputFile = std::string(cvtest::TS::ptr()->get_data_path()) + "../highgui/video/big_buck_bunny.mp4";
+#if defined(__GLIBC__)
+    // A stack larger than glibc's stack cache (40 MiB) is unmapped as soon as
+    // its thread is joined, so any use of the joined thread handle faults.
+    ScopedDefaultThreadStackSize stackSize(64 << 20);
+#endif
+    for (int i = 0; i < 3; i++)
+    {
+        cv::Ptr<cv::cudacodec::VideoReader> reader = cv::cudacodec::createVideoReader(inputFile);
+        GpuMat frame;
+        ASSERT_TRUE(reader->nextFrame(frame));
+        reader.release();
+    }
+}
+
 
 
 #endif // HAVE_NVCUVID
@@ -1614,6 +1671,8 @@ INSTANTIATE_TEST_CASE_P(CUDA_Codec, CheckInitParams, testing::Combine(
     testing::Values(true,false), testing::Values(true,false), testing::Values(true,false)));
 
 INSTANTIATE_TEST_CASE_P(CUDA_Codec, Seek, ALL_DEVICES);
+
+INSTANTIATE_TEST_CASE_P(CUDA_Codec, ReleaseReader, ALL_DEVICES);
 
 
 #endif // HAVE_NVCUVID || HAVE_NVCUVENC

@@ -133,16 +133,24 @@ public:
 
     ~Impl()
     {
-        pthread_detach(thread_);
+        // A joined thread's handle is invalid; detaching it is undefined
+        // behavior and crashes when glibc has already freed the descriptor.
+        if (!joined_)
+            pthread_detach(thread_);
     }
 
     void wait()
     {
-        pthread_join(thread_, NULL);
+        if (!joined_)
+        {
+            pthread_join(thread_, NULL);
+            joined_ = true;
+        }
     }
 
 private:
     pthread_t thread_;
+    bool joined_ = false;
     UserData userData_;
 };
 
