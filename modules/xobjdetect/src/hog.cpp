@@ -332,6 +332,7 @@ void HOGDescriptor::computeGradient(InputArray _img, InputOutputArray _grad, Inp
 #if CV_SIMD128
     typedef const uchar* const T;
     float *lutPrev, *lutCurr, *lutNext;
+    if (cn == 3)
     {
         y = 0;
         const uchar* imgPtr  = img.ptr(ymap[y]);
