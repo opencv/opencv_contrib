@@ -288,11 +288,19 @@ TEST(InterpolatorTest, RICCostMapIsForOneCall)
 // a call that fails must not leave its cost map behind
 TEST(InterpolatorTest, RICReuseInstanceAfterError)
 {
-    RICRandomMatches data(Size(160, 120), 200);
+    const Size size(160, 120);
+    RICRandomMatches data(size, 200);
+    const Mat expected = data.interpolateWithNewObject();
     Ptr<RICInterpolator> ric = createRICInterpolator();
+
     ric->setCostMap(Mat::zeros(60, 80, CV_32FC1)); // the wrong size
     EXPECT_THROW(data.interpolate(ric), cv::Exception);
-    EXPECT_EQ(0.0, cvtest::norm(data.interpolateWithNewObject(), data.interpolate(ric), NORM_INF));
+    EXPECT_EQ(0.0, cvtest::norm(expected, data.interpolate(ric), NORM_INF));
+
+    ric->setCostMap(Mat::zeros(size, CV_32FC1));
+    Mat flow;
+    EXPECT_THROW(ric->interpolate(Mat(), noArray(), Mat(), noArray(), flow), cv::Exception);
+    EXPECT_EQ(0.0, cvtest::norm(expected, data.interpolate(ric), NORM_INF));
 }
 
 }} // namespace

@@ -82,7 +82,7 @@ public:
      *  To used more complex edge map estimator (e.g. StructuredEdgeDetection that has been
      *  used in the original publication) that may lead to improved accuracies, the internal
      *  edge map estimation can be bypassed here.
-     *  @param _costMap a type CV_32FC1 Mat is required. It belongs to one image, so only the next call of interpolate() uses it.
+     *  @param _costMap a type CV_32FC1 Mat is required. It is used for one call of interpolate() only, so set it again for the next image.
      *  @see cv::ximgproc::createSuperpixelSLIC
     */
     CV_WRAP virtual void setCostMap(const Mat & _costMap) = 0;
@@ -160,7 +160,7 @@ public:
      *  To used more complex edge map estimator (e.g. StructuredEdgeDetection that has been
      *  used in the original publication) that may lead to improved accuracies, the internal
      *  edge map estimation can be bypassed here.
-     *  @param costMap a type CV_32FC1 Mat is required. It belongs to one image, so only the next call of interpolate() uses it.
+     *  @param costMap a type CV_32FC1 Mat is required. It is used for one call of interpolate() only, so set it again for the next image.
      *  @see cv::ximgproc::createSuperpixelSLIC
     */
     CV_WRAP virtual void setCostMap(const Mat & costMap) = 0;
