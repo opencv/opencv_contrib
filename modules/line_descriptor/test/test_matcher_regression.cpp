@@ -767,7 +767,8 @@ TEST( BinaryDescriptor_Matcher, masks_select_queries )
   std::vector<DMatch> best;
   bdm->match( query, best );
   ASSERT_EQ( best.size(), static_cast<size_t>( query.rows ) );
-  for ( const Mat& firstMask : { Mat::ones( query.rows, 1, CV_8UC1 ), Mat() } )
+  const Mat firstMasks[] = { Mat::ones( query.rows, 1, CV_8UC1 ), Mat() };
+  for ( const Mat& firstMask : firstMasks )
   {
     SCOPED_TRACE( firstMask.empty() ? "the first image has an empty mask" : "the first image has a mask" );
     matches.clear();
