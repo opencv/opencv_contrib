@@ -1110,6 +1110,10 @@ private:
 
 void RICInterpolatorImpl::interpolate(InputArray from_image, InputArray from_points, InputArray to_image, InputArray to_points, OutputArray dense_flow)
 {
+    // a map from setCostMap() is for this call only, also if the call fails
+    Mat costs = costMap;
+    costMap.release();
+
     CV_Assert(!from_image.empty());
     CV_Assert(from_image.depth() == CV_8U);
     CV_Assert((from_image.channels() == 3 || from_image.channels() == 1));
@@ -1153,9 +1157,6 @@ void RICInterpolatorImpl::interpolate(InputArray from_image, InputArray from_poi
     Mat matDistanceMap(src_size, CV_32FC1);
     matDistanceMap.setTo(1e10);
 
-    // a map from setCostMap() belongs to this image only, so it leaves the object here, also if this call fails later
-    Mat costs = costMap;
-    costMap.release();
     if (costs.empty())
     {
         costs.create(src_size, CV_32FC1);
