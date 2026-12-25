@@ -1153,31 +1153,31 @@ void RICInterpolatorImpl::interpolate(InputArray from_image, InputArray from_poi
     Mat matDistanceMap(src_size, CV_32FC1);
     matDistanceMap.setTo(1e10);
 
-    Mat workCostMap(src_size, CV_32FC1);
-    if (costMap.empty())
+    // a map from setCostMap() belongs to this image only, so it leaves the object here, also if this call fails later
+    Mat costs = costMap;
+    costMap.release();
+    if (costs.empty())
     {
-        computeGradientMagnitude(src, workCostMap);
+        costs.create(src_size, CV_32FC1);
+        computeGradientMagnitude(src, costs);
     }
     else
-    {
-        CV_Assert(costMap.rows == src.rows && costMap.cols == src.cols );
-        costMap.copyTo(workCostMap);
-    }
+        CV_Assert(costs.rows == src.rows && costs.cols == src.cols );
 
-    workCostMap = (1000.0f - lambda) + lambda * workCostMap;
+    costs = (1000.0f - lambda) + lambda * costs;
 
     for (unsigned int i = 0; i < matches_vector.size(); i++)
     {
         const SparseMatch & p = matches_vector[i];
         Point pos(static_cast<int>(p.reference_image_pos.x), static_cast<int>(p.reference_image_pos.y));
         labels.at<int>(pos) = i;
-        matDistanceMap.at<float>(pos) = workCostMap.at<float>(pos);
+        matDistanceMap.at<float>(pos) = costs.at<float>(pos);
     }
 
-    geodesicDistanceTransform(matDistanceMap, workCostMap);
+    geodesicDistanceTransform(matDistanceMap, costs);
 
     g.assign(match_num, vector<node>());
-    buildGraph(matDistanceMap, workCostMap);
+    buildGraph(matDistanceMap, costs);
     parallel_for_(Range(0, getNumThreads()), [&](const Range & range)
     {
         int stripe_sz = (int)ceil(match_num / (double)getNumThreads());
