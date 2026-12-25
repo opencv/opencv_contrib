@@ -130,6 +130,15 @@ namespace cv { namespace cuda { namespace device
         //----------------------------------------------------------------------------
         // Histogram computation
         //
+
+#if __CUDACC_VER_MAJOR__ >= 9
+#  define HOG_LANE_MASK(pred) __ballot_sync(0xFFFFFFFFU, pred)
+#  define HOG_SYNCWARP(mask) __syncwarp(mask)
+#else
+#  define HOG_LANE_MASK(pred) 0U
+#  define HOG_SYNCWARP(mask) (void)(mask)
+#endif
+
         // CUDA kernel to compute the histograms
         template <int nblocks> // Number of histogram blocks processed by single GPU thread block
         __global__ void compute_hists_kernel_many_blocks(const int img_block_width, const PtrStepf grad,
@@ -144,6 +153,9 @@ namespace cv { namespace cuda { namespace device
 
             if (blockIdx.x * blockDim.z + block_x >= img_block_width)
                 return;
+
+            // lanes of this warp that take part in the histogram reduction below
+            const unsigned int patch_lanes = HOG_LANE_MASK(cell_thread_x < patch_size);
 
             extern __shared__ float smem[];
             float* hists = smem;
@@ -193,12 +205,16 @@ namespace cv { namespace cuda { namespace device
                 }
 
                 //reduction of the histograms
+                //lanes of a cell exchange partial sums through shared memory, so every step needs a warp barrier
+                HOG_SYNCWARP(patch_lanes);
                 volatile float* hist_ = hist;
                 for (int bin_id = 0; bin_id < cnbins; ++bin_id, hist_ += block_patch_size * nblocks)
                 {
                     if (cell_thread_x < patch_size/2) hist_[0] += hist_[patch_size/2];
+                    HOG_SYNCWARP(patch_lanes);
                     if (cell_thread_x < patch_size/4 && (!((patch_size/4) < 3 && cell_thread_x == 0)))
                             hist_[0] += hist_[patch_size/4];
+                    HOG_SYNCWARP(patch_lanes);
                     if (cell_thread_x == 0)
                         final_hist[((cell_x + block_x * cncells_block_x) * cncells_block_y + cell_y) * cnbins + bin_id]
                             = hist_[0] + hist_[1] + hist_[2];
@@ -232,6 +248,9 @@ namespace cv { namespace cuda { namespace device
                 }
             }
         }
+
+#undef HOG_LANE_MASK
+#undef HOG_SYNCWARP
 
         //declaration of variables and invoke the kernel with the calculated number of blocks
         void compute_hists(int nbins,
