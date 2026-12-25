@@ -649,6 +649,7 @@ TEST( BinaryDescriptor_Matcher, knnMatch_more_neighbours_than_descriptors )
     EXPECT_EQ( datasetMatches[i].size(), 3u );
 }
 
+// Nothing can match here. Without compactResult, every query still gets a list, and it is empty.
 TEST( BinaryDescriptor_Matcher, empty_matcher )
 {
   Mat query( 40, 32, CV_8UC1 );
@@ -656,31 +657,39 @@ TEST( BinaryDescriptor_Matcher, empty_matcher )
   Ptr<BinaryDescriptorMatcher> bdm = BinaryDescriptorMatcher::createBinaryDescriptorMatcher();
 
   std::vector<DMatch> matches;
-  std::vector<std::vector<DMatch> > kmatches, rmatches;
   bdm->match( query, matches );
+  EXPECT_TRUE( matches.empty() );
+
+  std::vector<std::vector<DMatch> > kmatches, rmatches, compact;
   bdm->knnMatch( query, kmatches, 2 );
   bdm->radiusMatch( query, rmatches, 120.f );
-  EXPECT_TRUE( matches.empty() );
-  EXPECT_TRUE( kmatches.empty() );
-  EXPECT_TRUE( rmatches.empty() );
+  ASSERT_EQ( kmatches.size(), static_cast<size_t>( query.rows ) );
+  ASSERT_EQ( rmatches.size(), static_cast<size_t>( query.rows ) );
+  for ( int i = 0; i < query.rows; i++ )
+  {
+    EXPECT_TRUE( kmatches[i].empty() );
+    EXPECT_TRUE( rmatches[i].empty() );
+  }
+
+  bdm->knnMatch( query, compact, 2, std::vector<Mat>(), true );
+  bdm->radiusMatch( query, compact, 120.f, std::vector<Mat>(), true );
+  EXPECT_TRUE( compact.empty() );
 }
 
-// k = 0 asks for no neighbours; without the check Mihasher::query() writes into a zero-size result array
-TEST( BinaryDescriptor_Matcher, knnMatch_zero_neighbours )
+TEST( BinaryDescriptor_Matcher, knnMatch_needs_positive_k )
 {
   Mat query( 16, 32, CV_8UC1 ), train( 40, 32, CV_8UC1 );
   theRNG().fill( query, RNG::UNIFORM, 0, 256 );
   theRNG().fill( train, RNG::UNIFORM, 0, 256 );
   Ptr<BinaryDescriptorMatcher> bdm = BinaryDescriptorMatcher::createBinaryDescriptorMatcher();
+  bdm->add( std::vector<Mat>( 1, train ) );
 
   std::vector<std::vector<DMatch> > kmatches;
-  bdm->knnMatch( query, train, kmatches, 0 );
-  EXPECT_TRUE( kmatches.empty() );
-
-  bdm->add( std::vector<Mat>( 1, train ) );
-  bdm->train();
-  bdm->knnMatch( query, kmatches, 0 );
-  EXPECT_TRUE( kmatches.empty() );
+  for ( int k = -1; k <= 0; k++ )
+  {
+    EXPECT_THROW( bdm->knnMatch( query, train, kmatches, k ), cv::Exception ) << "k = " << k;
+    EXPECT_THROW( bdm->knnMatch( query, kmatches, k ), cv::Exception ) << "k = " << k;
+  }
 }
 
 TEST( BinaryDescriptor_Matcher, reject_invalid_masks )
@@ -689,8 +698,10 @@ TEST( BinaryDescriptor_Matcher, reject_invalid_masks )
   theRNG().fill( query, RNG::UNIFORM, 0, 256 );
   theRNG().fill( train, RNG::UNIFORM, 0, 256 );
   Ptr<BinaryDescriptorMatcher> bdm = BinaryDescriptorMatcher::createBinaryDescriptorMatcher();
+  bdm->add( std::vector<Mat>( 2, train ) );
 
   // a mask needs one row per query and one column
+  const Mat goodMask = Mat::ones( query.rows, 1, CV_8UC1 );
   const Mat badMasks[] = { Mat::ones( 5, 1, CV_8UC1 ), Mat::ones( query.rows, train.rows, CV_8UC1 ) };
   for ( const Mat& mask : badMasks )
   {
@@ -702,6 +713,62 @@ TEST( BinaryDescriptor_Matcher, reject_invalid_masks )
     EXPECT_TRUE( matches.empty() ) << mask.size;
     EXPECT_TRUE( kmatches.empty() ) << mask.size;
     EXPECT_TRUE( rmatches.empty() ) << mask.size;
+
+    // one wrong mask is enough if there is one for each image
+    const std::vector<Mat> masks = { goodMask, mask };
+    bdm->match( query, matches, masks );
+    bdm->knnMatch( query, kmatches, 2, masks );
+    bdm->radiusMatch( query, rmatches, 120.f, masks );
+    EXPECT_TRUE( matches.empty() ) << mask.size;
+    EXPECT_TRUE( kmatches.empty() ) << mask.size;
+    EXPECT_TRUE( rmatches.empty() ) << mask.size;
+  }
+}
+
+TEST( BinaryDescriptor_Matcher, masks_select_queries )
+{
+  Mat query( 40, 32, CV_8UC1 ), train( 60, 32, CV_8UC1 ), mask( query.rows, 1, CV_8UC1 );
+  theRNG().fill( query, RNG::UNIFORM, 0, 256 );
+  theRNG().fill( train, RNG::UNIFORM, 0, 256 );
+  for ( int i = 0; i < mask.rows; i++ )
+    mask.at<uchar>( i ) = i % 3 ? 255 : 0;
+  Ptr<BinaryDescriptorMatcher> bdm = BinaryDescriptorMatcher::createBinaryDescriptorMatcher();
+  std::vector<DMatch> matches;
+  std::vector<std::vector<DMatch> > kmatches, rmatches;
+
+  // a pair of images; two descriptors never differ in more than 256 bits
+  bdm->match( query, train, matches, mask );
+  bdm->knnMatch( query, train, kmatches, 2, mask );
+  bdm->radiusMatch( query, train, rmatches, 256.f, mask );
+  EXPECT_EQ( matches.size(), static_cast<size_t>( countNonZero( mask ) ) );
+  for ( size_t i = 0; i < matches.size(); i++ )
+    EXPECT_NE( mask.at<uchar>( matches[i].queryIdx ), 0 );
+  ASSERT_EQ( kmatches.size(), static_cast<size_t>( query.rows ) );
+  ASSERT_EQ( rmatches.size(), static_cast<size_t>( query.rows ) );
+  for ( int i = 0; i < query.rows; i++ )
+  {
+    EXPECT_EQ( kmatches[i].size(), mask.at<uchar>( i ) ? 2u : 0u ) << "query " << i;
+    EXPECT_EQ( rmatches[i].size(), mask.at<uchar>( i ) ? 60u : 0u ) << "query " << i;
+  }
+
+  // two images with 25 and 35 descriptors; only the second one has a mask that excludes queries
+  matches.clear();
+  kmatches.clear();
+  rmatches.clear();
+  bdm->add( { train.rowRange( 0, 25 ), train.rowRange( 25, 60 ) } );
+  const std::vector<Mat> masks = { Mat::ones( query.rows, 1, CV_8UC1 ), mask };
+  bdm->match( query, matches, masks );
+  bdm->knnMatch( query, kmatches, train.rows, masks );
+  bdm->radiusMatch( query, rmatches, 256.f, masks );
+  EXPECT_GE( matches.size(), static_cast<size_t>( countNonZero( mask ) ) );
+  for ( size_t i = 0; i < matches.size(); i++ )
+    EXPECT_TRUE( matches[i].imgIdx == 0 || mask.at<uchar>( matches[i].queryIdx ) != 0 );
+  ASSERT_EQ( kmatches.size(), static_cast<size_t>( query.rows ) );
+  ASSERT_EQ( rmatches.size(), static_cast<size_t>( query.rows ) );
+  for ( int i = 0; i < query.rows; i++ )
+  {
+    EXPECT_EQ( kmatches[i].size(), mask.at<uchar>( i ) ? 60u : 25u ) << "query " << i;
+    EXPECT_EQ( rmatches[i].size(), mask.at<uchar>( i ) ? 60u : 25u ) << "query " << i;
   }
 }
 
