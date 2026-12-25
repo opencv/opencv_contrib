@@ -96,6 +96,13 @@ static Mat toNonContiguousNx6C1(const Mat& pcNx6)
     return roi;
 }
 
+static Mat withExtraColumns(const Mat& pcNx6, float value)
+{
+    Mat out(pcNx6.rows, 8, CV_32FC1, Scalar::all(value));
+    pcNx6.copyTo(out.colRange(0, 6));
+    return out;
+}
+
 TEST(SurfaceMatching_PointCloudShape, ppf_and_icp_shapes_issue_3981)
 {
     Mat modelNx6 = generateAsymmetricEllipsoidPatch();
@@ -119,14 +126,18 @@ TEST(SurfaceMatching_PointCloudShape, ppf_and_icp_shapes_issue_3981)
         to1xNC6(modelNx6),
         to3D_Nx1x6(modelNx6),
         toNonContiguousNx1C6(modelNx6),
-        toNonContiguousNx6C1(modelNx6)
+        toNonContiguousNx6C1(modelNx6),
+        withExtraColumns(modelNx6, 100.0f), // both clouds have other data after the normals
+        withExtraColumns(modelNx6, 100.0f)  // only the model has it
     };
     std::vector<Mat> sceneVariants = {
         toNx1C6(sceneNx6),
         to1xNC6(sceneNx6),
         to3D_Nx1x6(sceneNx6),
         toNonContiguousNx1C6(sceneNx6),
-        toNonContiguousNx6C1(sceneNx6)
+        toNonContiguousNx6C1(sceneNx6),
+        withExtraColumns(sceneNx6, -100.0f),
+        sceneNx6
     };
 
     for (size_t idx = 0; idx < modelVariants.size(); ++idx)
@@ -163,6 +174,7 @@ TEST(SurfaceMatching_PointCloudShape, invalid_inputs_issue_3981)
 
     PPF3DDetector detector(0.08, 0.08);
     EXPECT_THROW(detector.trainModel(Mat()), cv::Exception);
+    EXPECT_THROW(detector.trainModel(Mat(0, 6, CV_32FC1)), cv::Exception);
     EXPECT_THROW(detector.trainModel(pc64F), cv::Exception);
     EXPECT_THROW(detector.trainModel(pcNx3), cv::Exception);
     EXPECT_THROW(detector.trainModel(pcNx1C3), cv::Exception);
