@@ -93,12 +93,12 @@ void BinaryDescriptorMatcher::train()
   }
 }
 
-/* a mask selects query descriptors, so it needs one row for each of them and one column */
+/* a mask selects query descriptors, so it needs one row for each of them and one column; an empty mask selects all */
 static bool checkMasks( const std::vector<Mat>& masks, int numQueries )
 {
   for ( size_t i = 0; i < masks.size(); i++ )
   {
-    if( masks[i].rows != numQueries || masks[i].cols != 1 )
+    if( !masks[i].empty() && ( masks[i].rows != numQueries || masks[i].cols != 1 ) )
     {
       std::cout << "Error: mask " << i << " should have " << numQueries << " rows and 1 column" << std::endl;
       return false;
@@ -185,7 +185,7 @@ void BinaryDescriptorMatcher::match( const Mat& queryDescriptors, std::vector<DM
     itup--;
     /* create a DMatch object if required by mask or if there is
      no mask at all */
-    if( masks.empty() || masks[itup->second].at < uchar > ( counter ) != 0 )
+    if( masks.empty() || masks[itup->second].empty() || masks[itup->second].at < uchar > ( counter ) != 0 )
     {
       std::vector<int> k_distances;
       checkKDistances( numres, 1, k_distances, counter, 256 );
@@ -381,6 +381,14 @@ void BinaryDescriptorMatcher::knnMatch( const Mat& queryDescriptors, std::vector
   /* add new descriptors to dataset, if needed */
   train();
 
+  /* without descriptors to compare with, every query gets an empty list */
+  if( descrInDS == 0 )
+  {
+    if( !compactResult )
+      matches.resize( matches.size() + queryDescriptors.rows );
+    return;
+  }
+
   /* the hasher returns at most as many neighbours as there are descriptors in the dataset */
   const int k_to_find = std::min( k, descrInDS );
 
@@ -412,7 +420,7 @@ void BinaryDescriptorMatcher::knnMatch( const Mat& queryDescriptors, std::vector
 
       /* decide if, according to relative mask, returned match should be
        considered */
-      if( masks.size() == 0 || masks[itup->second].at < uchar > ( counter ) != 0 )
+      if( masks.size() == 0 || masks[itup->second].empty() || masks[itup->second].at < uchar > ( counter ) != 0 )
       {
         std::vector<int> k_distances;
         checkKDistances( numres, k_to_find, k_distances, counter, 256 );
@@ -547,6 +555,14 @@ void BinaryDescriptorMatcher::radiusMatch( const Mat& queryDescriptors, std::vec
   /* populate dataset */
   train();
 
+  /* without descriptors to compare with, every query gets an empty list */
+  if( descrInDS == 0 )
+  {
+    if( !compactResult )
+      matches.resize( matches.size() + queryDescriptors.rows );
+    return;
+  }
+
   /* set K */
   dataset->setK( descrInDS );
 
@@ -575,7 +591,7 @@ void BinaryDescriptorMatcher::radiusMatch( const Mat& queryDescriptors, std::vec
         itup--;
 
         /* add match if necessary */
-        if( masks.empty() || masks[itup->second].at < uchar > ( counter ) != 0 )
+        if( masks.empty() || masks[itup->second].empty() || masks[itup->second].at < uchar > ( counter ) != 0 )
         {
 
           DMatch dm;
@@ -756,9 +772,6 @@ BinaryDescriptorMatcher::Mihasher::Mihasher( int B_val, int _m )
   B_over_8 = B / 8;
   m = _m;
   b = (int) ceil( (double) B / m );
-
-  /* no codes until populate() is called */
-  N = 0;
 
   /* set radius to search for nearest neighbors to size of descriptor */
   D = (int) ceil( B );
