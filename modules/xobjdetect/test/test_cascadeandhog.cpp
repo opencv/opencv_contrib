@@ -1363,4 +1363,24 @@ TEST(Objdetect_CascadeDetector, small_img)
     }
 }
 
+TEST(Objdetect_HOGDescriptor, computeGradient_small_gray_image)
+{
+    // With 1 or 2 rows, the first rows HOG reads include the last row of the buffer.
+    // A gray image and its BGR copy must give the same gradient.
+    HOGDescriptor hog;
+    for (int rows = 1; rows <= 2; rows++)
+    {
+        Mat gray(rows, 16, CV_8UC1), color;
+        randu(gray, 0, 256);
+        cvtColor(gray, color, COLOR_GRAY2BGR);
+
+        Mat grayGrad, grayAngle, colorGrad, colorAngle;
+        hog.computeGradient(gray, grayGrad, grayAngle);
+        hog.computeGradient(color, colorGrad, colorAngle);
+
+        EXPECT_EQ(0, cvtest::norm(grayGrad, colorGrad, NORM_INF)) << "rows=" << rows;
+        EXPECT_EQ(0, cvtest::norm(grayAngle, colorAngle, NORM_INF)) << "rows=" << rows;
+    }
+}
+
 }} // namespace
