@@ -216,69 +216,83 @@ TEST_P(InterpolatorTest, MultiThreadReproducibility)
 }
 INSTANTIATE_TEST_CASE_P(FullSet,InterpolatorTest, Combine(Values(szODD,szVGA), GuideTypes::all()));
 
+// Random images and matches. One thread, so that the flows of two objects can be compared bit-exactly.
+struct RICRandomMatches
+{
+    Mat from, to;
+    vector<Point2f> fromPoints, toPoints;
+
+    RICRandomMatches(Size size, int count) : from(size, CV_8UC3), to(size, CV_8UC3)
+    {
+        RNG& rng = theRNG();
+        rng.fill(from, RNG::UNIFORM, 0, 256);
+        rng.fill(to, RNG::UNIFORM, 0, 256);
+        for (int i = 0; i < count; ++i)
+        {
+            fromPoints.push_back(Point2f(rng.uniform(0.f, size.width - 1.f), rng.uniform(0.f, size.height - 1.f)));
+            toPoints.push_back(fromPoints[i] + Point2f(rng.uniform(-4.f, 4.f), rng.uniform(-4.f, 4.f)));
+        }
+    }
+
+    Mat interpolate(const Ptr<RICInterpolator>& ric) const
+    {
+        struct ThreadsGuard // restores the count also if interpolate() throws
+        {
+            const int origThreads;
+            ThreadsGuard() : origThreads(cv::getNumThreads()) { cv::setNumThreads(1); }
+            ~ThreadsGuard() { cv::setNumThreads(origThreads); }
+        } threadsGuard;
+        Mat flow;
+        ric->interpolate(from, fromPoints, to, toPoints, flow);
+        return flow;
+    }
+
+    Mat interpolateWithNewObject(const Mat& costMap = Mat()) const
+    {
+        Ptr<RICInterpolator> ric = createRICInterpolator();
+        ric->setCostMap(costMap);
+        return interpolate(ric);
+    }
+};
+
 // https://github.com/opencv/opencv_contrib/issues/3097
 TEST(InterpolatorTest, RICReuseInstance)
 {
-    RNG& rng = theRNG();
-    const Size size(160, 120);
+    Ptr<RICInterpolator> ric = createRICInterpolator();
     const int matchCounts[] = { 600, 200, 400 }; // the second call has fewer matches than the first
-
-    // one thread, so that the results can be compared bit-exactly;
-    // the guard restores the count even if interpolate() throws
-    struct ThreadsGuard
+    for (int count : matchCounts)
     {
-        const int origThreads;
-        ThreadsGuard() : origThreads(cv::getNumThreads()) { cv::setNumThreads(1); }
-        ~ThreadsGuard() { cv::setNumThreads(origThreads); }
-    } threadsGuard;
-    Ptr<RICInterpolator> reused = createRICInterpolator();
-    reused->setUseVariationalRefinement(false);
-    for (size_t c = 0; c < sizeof(matchCounts) / sizeof(matchCounts[0]); ++c)
-    {
-        Mat from(size, CV_8UC3), to(size, CV_8UC3);
-        rng.fill(from, RNG::UNIFORM, 0, 256);
-        rng.fill(to, RNG::UNIFORM, 0, 256);
-        vector<Point2f> fromPoints(matchCounts[c]), toPoints(matchCounts[c]);
-        for (int i = 0; i < matchCounts[c]; ++i)
-        {
-            fromPoints[i] = Point2f(rng.uniform(0.f, size.width - 1.f), rng.uniform(0.f, size.height - 1.f));
-            toPoints[i] = fromPoints[i] + Point2f(rng.uniform(-4.f, 4.f), rng.uniform(-4.f, 4.f));
-        }
-
-        Mat flowReused, flowFresh;
-        reused->interpolate(from, fromPoints, to, toPoints, flowReused);
-        Ptr<RICInterpolator> fresh = createRICInterpolator();
-        fresh->setUseVariationalRefinement(false);
-        fresh->interpolate(from, fromPoints, to, toPoints, flowFresh);
-        EXPECT_EQ(0.0, cvtest::norm(flowFresh, flowReused, NORM_INF)) << "call " << c;
-    }
-
-    Mat customCost(size, CV_32FC1);
-    rng.fill(customCost, RNG::UNIFORM, 0.f, 255.f);
-    Mat customCostOrig = customCost.clone();
-    reused->setCostMap(customCost);
-    for (size_t c = 0; c < 2; ++c)
-    {
-        Mat from(size, CV_8UC3), to(size, CV_8UC3);
-        rng.fill(from, RNG::UNIFORM, 0, 256);
-        rng.fill(to, RNG::UNIFORM, 0, 256);
-        vector<Point2f> fromPoints(200), toPoints(200);
-        for (int i = 0; i < 200; ++i)
-        {
-            fromPoints[i] = Point2f(rng.uniform(0.f, size.width - 1.f), rng.uniform(0.f, size.height - 1.f));
-            toPoints[i] = fromPoints[i] + Point2f(rng.uniform(-4.f, 4.f), rng.uniform(-4.f, 4.f));
-        }
-
-        Mat flowReused, flowFresh;
-        reused->interpolate(from, fromPoints, to, toPoints, flowReused);
-        EXPECT_EQ(0.0, cvtest::norm(customCostOrig, customCost, NORM_INF));
-        Ptr<RICInterpolator> fresh = createRICInterpolator();
-        fresh->setUseVariationalRefinement(false);
-        fresh->setCostMap(customCostOrig);
-        fresh->interpolate(from, fromPoints, to, toPoints, flowFresh);
-        EXPECT_EQ(0.0, cvtest::norm(flowFresh, flowReused, NORM_INF)) << "customCost call " << c;
+        RICRandomMatches data(Size(160, 120), count);
+        EXPECT_EQ(0.0, cvtest::norm(data.interpolateWithNewObject(), data.interpolate(ric), NORM_INF)) << count << " matches";
     }
 }
 
+// a cost map belongs to one image, so the second call must not use it
+TEST(InterpolatorTest, RICCostMapIsForOneCall)
+{
+    const Size size(160, 120);
+    Mat costMap(size, CV_32FC1);
+    theRNG().fill(costMap, RNG::UNIFORM, 0.f, 1.f);
+    const Mat costMapOrig = costMap.clone();
+    Ptr<RICInterpolator> ric = createRICInterpolator();
+    ric->setCostMap(costMap);
+
+    RICRandomMatches first(size, 200), second(size, 200);
+    const Mat withMap = first.interpolateWithNewObject(costMap);
+    EXPECT_GT(cvtest::norm(withMap, first.interpolateWithNewObject(), NORM_INF), 0.1);
+    EXPECT_EQ(0.0, cvtest::norm(withMap, first.interpolate(ric), NORM_INF));
+    EXPECT_EQ(0.0, cvtest::norm(second.interpolateWithNewObject(), second.interpolate(ric), NORM_INF));
+    EXPECT_EQ(0.0, cvtest::norm(costMapOrig, costMap, NORM_INF));
+}
+
+// a call that fails must not leave its cost map behind
+TEST(InterpolatorTest, RICReuseInstanceAfterError)
+{
+    RICRandomMatches data(Size(160, 120), 200);
+    Ptr<RICInterpolator> ric = createRICInterpolator();
+    ric->setCostMap(Mat::zeros(60, 80, CV_32FC1)); // the wrong size
+    EXPECT_THROW(data.interpolate(ric), cv::Exception);
+    EXPECT_EQ(0.0, cvtest::norm(data.interpolateWithNewObject(), data.interpolate(ric), NORM_INF));
+}
 
 }} // namespace
