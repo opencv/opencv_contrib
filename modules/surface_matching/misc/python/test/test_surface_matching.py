@@ -41,6 +41,12 @@ class surface_matching_test(NewOpenCVTests):
             self.assertLess(residual, 1e-5)
             self.assertLess(cv.norm(pose, pose_ref, cv.NORM_INF), 1e-4)
 
+            _, refined = icp.registerModelToScene(pc, scene.reshape(layout), [poses[0]])
+            self.assertEqual(len(refined), 1)
+
+        with self.assertRaises(cv.error):
+            icp.registerModelToScene(pts.astype(np.float32), model)
+
 
 if __name__ == '__main__':
     NewOpenCVTests.bootstrap()
