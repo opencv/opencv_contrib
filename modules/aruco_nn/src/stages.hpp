@@ -88,7 +88,8 @@ inline Rect cornerRoi(const Box& b, Size size)
 }
 
 // Corner stage: one 64x64 heatmap per box, blob/peak corners.
-bool cornerQuads(const Mat& bgr, const std::vector<Box>& boxes, dnn::Net& net,
+bool cornerQuads(const Mat& bgr, const std::vector<Box>& boxes, const std::vector<uchar>& resolved,
+                 dnn::Net& net,
                  const ArucoNNParams& params, std::vector<Quad>& quads,
                  std::vector<int>& boxIndices);
 
@@ -138,7 +139,31 @@ inline std::vector<size_t> selectClassicCandidates(const Box& b, const Point2f& 
 // classicRefine: classic detector on each proposal ROI; appends classic hits.
 void classicRefine(const Mat& gray, const std::vector<Box>& boxes,
                    aruco::ArucoDetector& detector, const ArucoNNParams& params,
-                   std::vector<uchar>& decoded, std::vector<NeuralHit>& hits);
+                   std::vector<uchar>& decoded, std::vector<uchar>& resolved,
+                   std::vector<NeuralHit>& hits);
+
+inline Rect2f quadBounds(const Quad& q)
+{
+    Point2f lo = q[0], hi = q[0];
+    for (size_t k = 1; k < q.size(); ++k) {
+        lo.x = std::min(lo.x, q[k].x);
+        lo.y = std::min(lo.y, q[k].y);
+        hi.x = std::max(hi.x, q[k].x);
+        hi.y = std::max(hi.y, q[k].y);
+    }
+    return Rect2f(lo, hi);
+}
+
+// Skip neural inference only for an unambiguous classic detection covering
+// most of the proposal. Keep the fallback for partial and crowded crops.
+inline bool resolvesProposal(const Box& b, const Quad& q, size_t candidates)
+{
+    if (candidates != 1) return false;
+    const Rect2f proposal(b.x1, b.y1, b.x2 - b.x1, b.y2 - b.y1);
+    const Rect2f marker = quadBounds(q);
+    const float intersection = (proposal & marker).area();
+    return 3 * intersection > proposal.area() + marker.area(); // IoU > 0.5
+}
 
 float iouQuad(const Quad& a, const Quad& b);
 

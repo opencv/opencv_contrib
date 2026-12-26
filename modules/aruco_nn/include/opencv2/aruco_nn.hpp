@@ -19,11 +19,10 @@ using cv::aruco::Dictionary;
 
 /** @brief Parameters of the neural ArUco pipeline.
 
-The pipeline is: YuNet detector proposals -> neural corner heatmaps -> closed-set
-neural decoder, followed by an optional classic `ArucoDetector` pass over the same
-proposal ROIs whose detections are merged in (classic primary). All thresholds and
-routing sizes are public; there are no named presets. The decoder size head
-always uses a 64x64 warp. decodeCrop controls only single-arm bit sampling.
+YuNet proposes regions for the optional classic detector and the neural corner
+and decoding stages. Classic detections take precedence over overlapping neural
+detections with the same dictionary and id. The decoder size head always uses a
+64x64 warp. decodeCrop controls only single-arm bit sampling.
  */
 struct CV_EXPORTS_W_SIMPLE ArucoNNParams
 {
@@ -45,6 +44,11 @@ struct CV_EXPORTS_W_SIMPLE ArucoNNParams
     CV_PROP_RW bool decodeDual;               //!< sample 64x64 Otsu and 32x32 adaptive bits (default true)
     CV_PROP_RW bool exactBitsForSmall;        //!< sizes 4 and 5 require exact bits (default true)
     CV_PROP_RW bool classicRefine;            //!< merge classic ROI detections and corners (default true)
+    /** With classicRefine, skip neural corner and decoder inference for proposals
+     * with one accepted classic marker and bounding-box IoU above 0.5. The INT8
+     * corner model uses dynamic quantization, so changing a batch may also change
+     * other detections. Disabled by default. */
+    CV_PROP_RW bool skipResolvedProposals;
     CV_PROP_RW double classicRoiExpand;       //!< classic ROI expansion per side (default 0.25)
     CV_PROP_RW float classicAssoc;            //!< classic/neural association radius in marker sides (default 0.35)
     CV_PROP_RW cv::aruco::DetectorParameters detectorParams; //!< base classic parameters used by classicRefine
@@ -91,8 +95,8 @@ public:
 
     /** @brief Detects markers using the first configured dictionary.
      *
-     * @param image input image (CV_8UC1 or CV_8UC3)
-     * @param corners detected marker corners (N x 4, CV_32FC2), top-left first, clockwise
+     * @param image input image (CV_8UC1, CV_8UC3 or CV_8UC4)
+     * @param corners detected marker corners (N x 4, CV_32FC2), clockwise from the marker's canonical top-left corner
      * @param ids detected marker ids (N x 1, CV_32SC1)
      * @param rejectedImgPoints proposal boxes without a successful decode before deduplication, plus border boxes
      */

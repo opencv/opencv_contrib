@@ -186,11 +186,7 @@ bool NeuralDecoder::decode(const Mat& gray, const Quad& quad,
 
 float iouQuad(const Quad& a, const Quad& b)
 {
-    Rect2f ra(a[0], a[1]), rb(b[0], b[1]);
-    for (int k = 2; k < 4; ++k) {
-        ra |= Rect2f(a[0], a[k]);
-        rb |= Rect2f(b[0], b[k]);
-    }
+    const Rect2f ra = quadBounds(a), rb = quadBounds(b);
     const float inter = (ra & rb).area();
     const float uni = ra.area() + rb.area() - inter;
     return uni > 0.f ? inter / uni : 0.f;

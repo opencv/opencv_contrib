@@ -14,7 +14,8 @@ namespace detail {
 
 void classicRefine(const Mat& gray, const std::vector<Box>& boxes,
                    aruco::ArucoDetector& detector, const ArucoNNParams& params,
-                   std::vector<uchar>& decoded, std::vector<NeuralHit>& hits)
+                   std::vector<uchar>& decoded, std::vector<uchar>& resolved,
+                   std::vector<NeuralHit>& hits)
 {
     if (!params.classicRefine || boxes.empty()) return;
     const double expand = params.classicRoiExpand;
@@ -42,6 +43,7 @@ void classicRefine(const Mat& gray, const std::vector<Box>& boxes,
             for (int j = 0; j < 4; ++j)
                 h.quad[j] = corners[k][j] + origin;
             recordHit(h, i, boxes, decoded, hits);
+            resolved[i] = params.skipResolvedProposals && resolvesProposal(b, h.quad, corners.size());
         }
     }
 }

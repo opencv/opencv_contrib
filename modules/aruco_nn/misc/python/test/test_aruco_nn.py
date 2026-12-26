@@ -8,6 +8,7 @@ class ArucoNNTests(NewOpenCVTests):
     def test_params(self):
         params = cv.aruco_nn.ArucoNNParams()
         self.assertTrue(params.classicRefine)
+        self.assertFalse(params.skipResolvedProposals)
         params.levelThresholds = [0.25, 0.5, 0.75]
         np.testing.assert_allclose(params.levelThresholds, [0.25, 0.5, 0.75])
         classic = cv.aruco.DetectorParameters()

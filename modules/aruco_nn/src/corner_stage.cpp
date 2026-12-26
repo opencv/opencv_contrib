@@ -135,7 +135,8 @@ struct Prep
 
 }  // namespace
 
-bool cornerQuads(const Mat& bgr, const std::vector<Box>& boxes, dnn::Net& net,
+bool cornerQuads(const Mat& bgr, const std::vector<Box>& boxes, const std::vector<uchar>& resolved,
+                 dnn::Net& net,
                  const ArucoNNParams& params, std::vector<Quad>& quads,
                  std::vector<int>& boxIndices)
 {
@@ -146,6 +147,7 @@ bool cornerQuads(const Mat& bgr, const std::vector<Box>& boxes, dnn::Net& net,
     std::vector<Prep> preps;
     preps.reserve(boxes.size());
     for (size_t bi = 0; bi < boxes.size(); ++bi) {
+        if (resolved[bi]) continue;
         const Rect roi = cornerRoi(boxes[bi], bgr.size());
         if (roi.width < 4 || roi.height < 4) continue;
         Mat crop;

@@ -33,6 +33,7 @@ ArucoNNParams::ArucoNNParams()
     decodeDual = true;
     exactBitsForSmall = true;
     classicRefine = true;
+    skipResolvedProposals = false;
     classicRoiExpand = 0.25;
     classicAssoc = 0.35f;
 }
@@ -180,14 +181,19 @@ private:
         Mat gray;
         if (image.channels() == 1) gray = image;
         else if (!boxes.empty()) cvtColor(bgr, gray, COLOR_BGR2GRAY);
+        std::vector<uchar> decoded(boxes.size(), 0), resolved(boxes.size(), 0);
+        std::vector<detail::NeuralHit> classicHits, hits;
+        if (params_.classicRefine)
+            detail::classicRefine(gray, boxes,
+                                  multiDict ? *classicMulti_ : *classicSingle_,
+                                  params_, decoded, resolved, classicHits);
+
         std::vector<detail::Quad> quads;
         std::vector<int> boxIndices;
-        detail::cornerQuads(bgr, boxes, cornerNet_, params_, quads, boxIndices);
+        detail::cornerQuads(bgr, boxes, resolved, cornerNet_, params_, quads, boxIndices);
 
         const Ptr<detail::NeuralDecoder>& decoder = multiDict ? multi_ : single_;
 
-        std::vector<uchar> decoded(boxes.size(), 0);
-        std::vector<detail::NeuralHit> hits;
         for (size_t i = 0; i < quads.size(); ++i) {
             detail::NeuralHit h;
             if (decoder->decode(gray, quads[i], params_, h))
@@ -213,10 +219,6 @@ private:
                 if (!drop[a]) keep.push_back(hits[a]);
             hits.swap(keep);
         }
-        if (params_.classicRefine)
-            detail::classicRefine(gray, boxes,
-                                  multiDict ? *classicMulti_ : *classicSingle_,
-                                  params_, decoded, hits);
 
         std::vector<detail::NeuralHit> kept;
         auto isDup = [&](const detail::NeuralHit& h) {
@@ -226,10 +228,10 @@ private:
                     return true;
             return false;
         };
+        for (const auto& h : classicHits)
+            if (!isDup(h)) kept.push_back(h);
         for (const auto& h : hits)
-            if (h.src == 1 && !isDup(h)) kept.push_back(h);
-        for (const auto& h : hits)
-            if (h.src == 0 && !isDup(h)) kept.push_back(h);
+            if (!isDup(h)) kept.push_back(h);
 
         std::vector<std::vector<Point2f>> cornerVec;
         std::vector<int> idVec, dictVec;

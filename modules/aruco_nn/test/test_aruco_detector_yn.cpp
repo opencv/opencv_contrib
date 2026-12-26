@@ -72,6 +72,20 @@ static std::vector<Point2f> classicSquare(float x, float y, float halfSide)
             {x + halfSide, y + halfSide}, {x - halfSide, y + halfSide}};
 }
 
+TEST(ArucoDetectorYN, skip_only_unambiguous_classic_proposals)
+{
+    pipeline::Box box;
+    box.x1 = box.y1 = 100;
+    box.x2 = box.y2 = 200;
+    const pipeline::Quad match = {{{100, 100}, {200, 100}, {200, 200}, {100, 200}}};
+    const pipeline::Quad half = {{{100, 100}, {150, 100}, {150, 200}, {100, 200}}};
+    EXPECT_TRUE(pipeline::resolvesProposal(box, match, 1));
+    EXPECT_FALSE(pipeline::resolvesProposal(box, match, 2));
+    EXPECT_FALSE(pipeline::resolvesProposal(box, half, 1));
+    const pipeline::Quad skew = {{{100, 100}, {210, 100}, {200, 195}, {100, 200}}};
+    EXPECT_EQ(Rect2f(100, 100, 110, 100), pipeline::quadBounds(skew));
+}
+
 TEST(ArucoDetectorYN, classic_refine_proposal_bounds)
 {
     cv::aruco_nn::detail::Box box;
@@ -330,6 +344,15 @@ TEST(ArucoDetectorYN, classic_refine_corners)
     ASSERT_EQ(1u, ids.size());
     expectCorner(corners[0][0], Point2f(100, 100), 1.5f);
     expectCorner(corners[0][2], Point2f(239, 239), 1.5f);
+
+    ASSERT_FALSE(det->getParams().skipResolvedProposals);
+    params.skipResolvedProposals = true;
+    det->setParams(params);
+    std::vector<std::vector<Point2f>> fastCorners;
+    std::vector<int> fastIds;
+    det->detectMarkers(canvas, fastCorners, fastIds);
+    EXPECT_EQ(ids, fastIds);
+    EXPECT_EQ(corners, fastCorners);
 }
 
 TEST(ArucoDetectorYN, neural_only_detects)
