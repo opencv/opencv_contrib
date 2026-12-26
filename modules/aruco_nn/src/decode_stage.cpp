@@ -18,42 +18,28 @@ namespace {
 
 const int SIZES[4] = {4, 5, 6, 7};
 
+// Up to 7x7 cells, with the unused bits kept zero.
+using Bits = std::array<uchar, 7>;
+
 struct Code
 {
-    int id = -1;
-    int dict = -1;
-    int rot = 0;
-    std::vector<unsigned char> bits;
+    int id;
+    int dict;
+    int rot;
+    Bits bits;
 };
 
-std::vector<unsigned char> rotate90(const std::vector<unsigned char>& a, int s)
+Bits sampleBits(const Mat& bw, int s)
 {
-    std::vector<unsigned char> o(a.size());
-    for (int r = 0; r < s; ++r)
-        for (int c = 0; c < s; ++c)
-            o[c * s + (s - 1 - r)] = a[r * s + c];
-    return o;
-}
-
-std::vector<unsigned char> sampleBits(const Mat& bw, int s)
-{
-    const int crop = bw.cols;
-    std::vector<unsigned char> bits(s * s);
-    const double cell = double(crop) / (s + 2);
+    Bits bits = {};
+    const double cell = double(bw.cols) / (s + 2);
     for (int r = 0; r < s; ++r)
         for (int c = 0; c < s; ++c) {
             const int y = int((r + 1.5) * cell), x = int((c + 1.5) * cell);
-            bits[r * s + c] = bw.at<uchar>(y, x) > 127;
+            if (bw.at<uchar>(y, x) > 127)
+                bits[r] |= uchar(1 << c);
         }
     return bits;
-}
-
-int hamming(const std::vector<unsigned char>& a,
-            const std::vector<unsigned char>& b)
-{
-    int d = 0;
-    for (size_t i = 0; i < a.size(); ++i) d += a[i] != b[i];
-    return d;
 }
 
 }  // namespace
@@ -92,26 +78,18 @@ struct NeuralDecoder::Impl
             const Dictionary& d = dicts[di];
             const int size = d.markerSize;
             if (size < 4 || size > 7) continue;
-            const int side = (size + 2) * 8;
-            const double cell = side / double(size + 2);
+            auto& book = codes[size];
+            book.reserve(book.size() + size_t(d.bytesList.rows) * 4);
             for (int id = 0; id < d.bytesList.rows; ++id) {
-                Mat img;
-                d.generateImageMarker(id, side, img, 1);
-                std::vector<unsigned char> bits(size * size);
-                for (int r = 0; r < size; ++r)
-                    for (int c = 0; c < size; ++c)
-                        bits[r * size + c] =
-                            img.at<uchar>(int((r + 1.5) * cell),
-                                          int((c + 1.5) * cell)) > 127;
-                auto b = bits;
+                Mat marker = d.getMarkerBits(id);
                 for (int k = 0; k < 4; ++k) {
-                    Code code;
-                    code.id = id;
-                    code.dict = int(di);
-                    code.rot = k;
-                    code.bits = b;
-                    codes[size].push_back(std::move(code));
-                    b = rotate90(b, size);
+                    Bits bits = {};
+                    for (int r = 0; r < size; ++r)
+                        for (int c = 0; c < size; ++c)
+                            if (marker.at<float>(r, c) > 0.5f)
+                                bits[r] |= uchar(1 << c);
+                    book.push_back({id, int(di), k, bits});
+                    if (k != 3) rotate(marker, marker, ROTATE_90_CLOCKWISE);
                 }
             }
         }
@@ -156,17 +134,18 @@ bool NeuralDecoder::decode(const Mat& gray, const Quad& quad,
 
     int bestD[4];
     for (int k = 0; k < 4; ++k) bestD[k] = 1 << 20;
-    Code bestCode[4];
+    Code bestCode[4] = {};
     auto tryArm = [&](const Mat& bw) {
         for (int k = 0; k < 3; ++k) {
             const int si = order[k];
             const int s = SIZES[si];
             const auto it = impl_->codes.find(s);
-            if (it == impl_->codes.end()) continue;
+            if (bestD[si] == 0 || it == impl_->codes.end()) continue;
             const auto bits = sampleBits(bw, s);
             for (const auto& code : it->second) {
-                const int d = hamming(bits, code.bits);
+                const int d = Hamming()(bits.data(), code.bits.data(), s);
                 if (d < bestD[si]) { bestD[si] = d; bestCode[si] = code; }
+                if (d == 0) break;
             }
         }
     };

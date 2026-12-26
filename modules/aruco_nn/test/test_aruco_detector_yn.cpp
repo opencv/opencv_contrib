@@ -348,6 +348,28 @@ TEST(ArucoDetectorYN, neural_only_detects)
     expectCorner(corners[0][0], Point2f(100, 100), 10.f);
 }
 
+TEST(ArucoDetectorYN, neural_rotation_and_corner_order)
+{
+    ArucoNNParams params;
+    params.classicRefine = false;
+    const Dictionary dict = getPredefinedDictionary(DICT_4X4_50);
+    Ptr<ArucoDetectorYN> det = makeDetector({dict}, params);
+    Mat canvas(400, 600, CV_8UC3, Scalar::all(255));
+    pasteMarker(canvas, dict, 7, Point(100, 100), 140);
+    Mat marker = canvas(Rect(100, 100, 140, 140));
+    const Point2f expected[] = {{100, 100}, {239, 100}, {239, 239}, {100, 239}};
+    for (int r = 0; r < 4; ++r) {
+        std::vector<std::vector<Point2f>> corners;
+        std::vector<int> ids;
+        det->detectMarkers(canvas, corners, ids);
+        ASSERT_EQ(1u, ids.size());
+        EXPECT_EQ(7, ids[0]);
+        for (int k = 0; k < 4; ++k)
+            expectCorner(corners[0][k], expected[(r + k) % 4], 10.f);
+        rotate(marker, marker, ROTATE_90_CLOCKWISE);
+    }
+}
+
 TEST(ArucoDetectorYN, set_dictionaries_and_params)
 {
     const Dictionary dict4 = getPredefinedDictionary(DICT_4X4_50);

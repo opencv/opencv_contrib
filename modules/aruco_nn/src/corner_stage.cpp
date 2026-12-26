@@ -151,10 +151,10 @@ bool cornerQuads(const Mat& bgr, const std::vector<Box>& boxes, dnn::Net& net,
         Mat crop;
         resize(bgr(roi), crop, Size(64, 64), 0, 0, INTER_AREA);
         Mat f;
-        crop.convertTo(f, CV_32FC3);
         double mn, mx;
-        minMaxLoc(f.reshape(1), &mn, &mx);
-        f = (f - mn) / (mx - mn + 1e-9);
+        minMaxLoc(crop.reshape(1), &mn, &mx);
+        const double scale = 1. / (mx - mn + 1e-9);
+        crop.convertTo(f, CV_32FC3, scale, -mn * scale);
         preps.push_back({f, roi.x, roi.y, roi.width, roi.height, int(bi)});
     }
     if (preps.empty()) return false;

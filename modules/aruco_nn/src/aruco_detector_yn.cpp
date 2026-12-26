@@ -70,9 +70,7 @@ public:
                         const String& decoderModel,
                         const std::vector<Dictionary>& dictionaries,
                         const ArucoNNParams& params)
-        : detectorModel_(detectorModel),
-          cornerModel_(cornerModel),
-          decoderModel_(decoderModel),
+        : decoderModel_(decoderModel),
           detNet_(dnn::readNetFromONNX(detectorModel)),
           cornerNet_(dnn::readNetFromONNX(cornerModel)),
           dictionaries_(dictionaries),
@@ -143,7 +141,8 @@ private:
     {
         single_ = makePtr<detail::NeuralDecoder>(decoderModel_,
                                                  std::vector<Dictionary>{dictionaries_[0]});
-        multi_ = makePtr<detail::NeuralDecoder>(decoderModel_, dictionaries_);
+        multi_ = dictionaries_.size() == 1 ? single_ :
+            makePtr<detail::NeuralDecoder>(decoderModel_, dictionaries_);
         rebuildClassicDetectors();
     }
 
@@ -151,8 +150,8 @@ private:
     {
         classicSingle_ = makePtr<aruco::ArucoDetector>(
             std::vector<Dictionary>{dictionaries_[0]}, params_.detectorParams);
-        classicMulti_ = makePtr<aruco::ArucoDetector>(
-            dictionaries_, params_.detectorParams);
+        classicMulti_ = dictionaries_.size() == 1 ? classicSingle_ :
+            makePtr<aruco::ArucoDetector>(dictionaries_, params_.detectorParams);
     }
 
     void run(InputArray _image, OutputArrayOfArrays _corners, OutputArray _ids,
@@ -176,11 +175,11 @@ private:
         if (image.channels() == 1) cvtColor(image, bgr, COLOR_GRAY2BGR);
         else if (image.channels() == 4) cvtColor(image, bgr, COLOR_BGRA2BGR);
         else bgr = image;
-        Mat gray;
-        cvtColor(bgr, gray, COLOR_BGR2GRAY);
-
         std::vector<detail::Box> boxes;
         detail::detectBoxes(bgr, detNet_, params_, boxes);
+        Mat gray;
+        if (image.channels() == 1) gray = image;
+        else if (!boxes.empty()) cvtColor(bgr, gray, COLOR_BGR2GRAY);
         std::vector<detail::Quad> quads;
         std::vector<int> boxIndices;
         detail::cornerQuads(bgr, boxes, cornerNet_, params_, quads, boxIndices);
@@ -253,7 +252,7 @@ private:
         }
     }
 
-    String detectorModel_, cornerModel_, decoderModel_;
+    String decoderModel_;
     dnn::Net detNet_, cornerNet_;
     std::vector<Dictionary> dictionaries_;
     ArucoNNParams params_;
