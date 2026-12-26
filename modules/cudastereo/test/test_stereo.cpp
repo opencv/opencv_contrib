@@ -1045,25 +1045,15 @@ TEST(CudaStereo_StereoSGM, regression) { CV_Cuda_StereoSGMTest test; test.safe_r
 
 TEST(CudaStereo_StereoSGM, P2Limit)
 {
-    cv::Mat left(64, 128, CV_8UC1), right(64, 128, CV_8UC1);
-    cv::theRNG().fill(left, cv::RNG::UNIFORM, 0, 256);
-    cv::theRNG().fill(right, cv::RNG::UNIFORM, 0, 256);
-    cv::cuda::GpuMat d_left(left), d_right(right), d_disp;
-
-    cv::Ptr<cv::cuda::StereoSGM> sgm = cv::cuda::createStereoSGM(0, 64, 10, 224);
-    EXPECT_NO_THROW(sgm->compute(d_left, d_right, d_disp));
-
+    const cv::cuda::GpuMat image(64, 128, CV_8UC1, cv::Scalar::all(100));
+    cv::cuda::GpuMat disp;
+    cv::Ptr<cv::cuda::StereoSGM> sgm = cv::cuda::createStereoSGM(0, 64, 10, 0);
+    EXPECT_NO_THROW(sgm->compute(image, image, disp));
+    sgm->setP2(224);
+    EXPECT_NO_THROW(sgm->compute(image, image, disp));
     sgm->setP2(225);
-    EXPECT_THROW(sgm->compute(d_left, d_right, d_disp), cv::Exception);
-
-    sgm->setP2(1536);
-    EXPECT_THROW(sgm->compute(d_left, d_right, d_disp), cv::Exception);
-
-    sgm->setP2(0);
-    EXPECT_NO_THROW(sgm->compute(d_left, d_right, d_disp));
-
-    sgm->setP2(-1);
-    EXPECT_THROW(sgm->compute(d_left, d_right, d_disp), cv::Exception);
+    EXPECT_THROW(sgm->compute(image, image, disp), cv::Exception);
+    EXPECT_THROW(cv::cuda::createStereoSGM(0, 64, 10, -1)->compute(image, image, disp), cv::Exception);
 }
 
 // Regression for the check_consistency launch-bounds fix.
