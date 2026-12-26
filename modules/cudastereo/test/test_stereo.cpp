@@ -980,58 +980,29 @@ int CV_StereoMatchingTest::compareROI(const Rect& calcROI, const Rect& validROI)
 
 //----------------------------------- StereoSGM test -----------------------------------------------------
 
+// https://github.com/opencv/opencv_contrib/issues/3955
 TEST(CudaStereo_StereoSGM, SubpixelSwitch)
 {
-    const cv::Mat left = readImage("stereobm/aloe-L.png", cv::IMREAD_GRAYSCALE);
-    const cv::Mat right = readImage("stereobm/aloe-R.png", cv::IMREAD_GRAYSCALE);
-    ASSERT_FALSE(left.empty());
-    ASSERT_FALSE(right.empty());
-    const cv::cuda::GpuMat d_left(left), d_right(right);
+    const int shift = 20;
+    cv::Mat scene(64, 256 + shift, CV_8UC1);
+    cv::theRNG().fill(scene, cv::RNG::UNIFORM, 1, 256);
+    const cv::cuda::GpuMat left(scene.colRange(0, 256)), right(scene.colRange(shift, 256 + shift));
+    const cv::Rect inner(64, 8, 176, 48); // every pixel in it has an exact match
+    cv::cuda::GpuMat disp;
 
-    const int scale = cv::StereoMatcher::DISP_SCALE;
     for (int ndisp : {64, 128, 256})
     {
-        for (int min_disp : {0, 3})
-        {
-            SCOPED_TRACE(cv::format("ndisp=%d min_disp=%d", ndisp, min_disp));
-            cv::Ptr<cv::cuda::StereoSGM> sgm = cv::cuda::createStereoSGM(min_disp, ndisp);
-            EXPECT_TRUE(sgm->getSubpixel());
+        SCOPED_TRACE(ndisp);
+        // minDisparity is not 0, because correctDisparityRange() scales it too
+        cv::Ptr<cv::cuda::StereoSGM> sgm = cv::cuda::createStereoSGM(3, ndisp);
+        EXPECT_TRUE(sgm->getSubpixel());
+        sgm->compute(left, right, disp);
+        EXPECT_MAT_NEAR(cv::Mat(inner.size(), CV_16SC1, cv::Scalar(shift * cv::StereoMatcher::DISP_SCALE)), disp(inner), 8);
 
-            cv::cuda::GpuMat d_disp;
-            cv::Mat disp_sub, disp_int;
-            sgm->compute(d_left, d_right, d_disp);
-            d_disp.download(disp_sub);
-
-            sgm->setSubpixel(false);
-            EXPECT_FALSE(sgm->getSubpixel());
-            sgm->compute(d_left, d_right, d_disp);
-            d_disp.download(disp_int);
-
-            // Both modes pick the same best disparity, so the two maps must agree. Pixels
-            // whose census window leaves the image hold no real match and are not compared.
-            const int margin = 4;
-            int valid_sub = 0, valid_int = 0, fractional = 0, out_of_range = 0, far_apart = 0;
-            for (int y = margin; y < left.rows - margin; ++y)
-            {
-                for (int x = margin; x < left.cols - margin; ++x)
-                {
-                    const int v_sub = disp_sub.at<short>(y, x);
-                    const int v_int = disp_int.at<short>(y, x);
-                    const bool is_valid_sub = v_sub != (min_disp - 1) * scale;
-                    const bool is_valid_int = v_int != min_disp - 1;
-                    valid_sub += is_valid_sub;
-                    valid_int += is_valid_int;
-                    fractional += is_valid_sub && v_sub % scale != 0;
-                    out_of_range += is_valid_int && (v_int < min_disp || v_int >= min_disp + ndisp);
-                    far_apart += is_valid_sub && is_valid_int && std::abs(v_sub - v_int * scale) > scale;
-                }
-            }
-            EXPECT_GT(valid_sub, left.rows * left.cols / 2);
-            EXPECT_GT(fractional, valid_sub / 2);
-            EXPECT_EQ(out_of_range, 0);
-            EXPECT_EQ(far_apart, 0);
-            EXPECT_LE(std::abs(valid_sub - valid_int), valid_sub / 100);
-        }
+        sgm->setSubpixel(false);
+        EXPECT_FALSE(sgm->getSubpixel());
+        sgm->compute(left, right, disp);
+        EXPECT_MAT_NEAR(cv::Mat(inner.size(), CV_16SC1, cv::Scalar(shift)), disp(inner), 0);
     }
 }
 
