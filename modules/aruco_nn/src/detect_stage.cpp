@@ -90,6 +90,10 @@ void detectRegion(const Mat& bgr, int rx, int ry, int rw, int rh, int input,
         const Mat& b = outs[6 + li];
         const int gh = padded.rows / strides[li];
         const int gw = padded.cols / strides[li];
+        const size_t count = size_t(gh) * gw;
+        checkOutput(c, count, 1);
+        checkOutput(o, count, 1);
+        checkOutput(b, count, 4);
         const float* cp = c.ptr<float>(0);
         const float* op = o.ptr<float>(0);
         const float* bp = b.ptr<float>(0);

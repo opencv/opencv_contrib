@@ -140,12 +140,13 @@ bool NeuralDecoder::decode(const Mat& gray, const Quad& quad,
                                   false, false, CV_32F);
     impl_->net.setInput(blob);
     Mat sizeOut = impl_->net.forward("size");
-    if (sizeOut.total() != 4) return false;
+    checkOutput(sizeOut, 1, 4);
+    const float* logits = sizeOut.ptr<float>();
     float mx = -1e9f;
-    for (int k = 0; k < 4; ++k) mx = std::max(mx, sizeOut.at<float>(0, k));
+    for (int k = 0; k < 4; ++k) mx = std::max(mx, logits[k]);
     float prob[4], psum = 0.f;
     for (int k = 0; k < 4; ++k) {
-        prob[k] = std::exp(sizeOut.at<float>(0, k) - mx);
+        prob[k] = std::exp(logits[k] - mx);
         psum += prob[k];
     }
     for (int k = 0; k < 4; ++k) prob[k] /= psum;

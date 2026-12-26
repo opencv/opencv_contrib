@@ -15,6 +15,16 @@ using namespace cv::aruco_nn;
 
 namespace pipeline = cv::aruco_nn::detail;
 
+TEST(ArucoDetectorYN, validate_model_outputs)
+{
+    Mat output(12, 4, CV_32F);
+    EXPECT_NO_THROW(pipeline::checkOutput(output, 12, 4));
+    EXPECT_THROW(pipeline::checkOutput(output, 13, 4), cv::Exception);
+    EXPECT_THROW(pipeline::checkOutput(output, 4, 12), cv::Exception);
+    EXPECT_THROW(pipeline::checkOutput(output.col(0), 12, 1), cv::Exception);
+    EXPECT_THROW(pipeline::checkOutput(Mat(12, 4, CV_8U), 12, 4), cv::Exception);
+}
+
 TEST(ArucoDetectorYN, bit_images_preserve_warp)
 {
     Mat warp(64, 64, CV_8U);

@@ -173,6 +173,8 @@ bool cornerQuads(const Mat& bgr, const std::vector<Box>& boxes, dnn::Net& net,
         net.setInput(blob);
         std::vector<Mat> outs;
         net.forward(outs, names);
+        checkOutput(outs[0], n * 64, 64);
+        CV_Assert(outs[0].size[0] == int(n));
         for (size_t i = 0; i < n; ++i) {
             Mat hm(64, 64, CV_32F, outs[0].ptr<float>(int(i)));
             auto cs = useFast ? fastHeat(hm, 0.30f, 8, 3) : decodeHeatmap(hm);

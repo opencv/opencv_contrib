@@ -21,6 +21,14 @@ namespace detail {
 
 using Quad = std::array<Point2f, 4>;
 
+// Each output is read as a contiguous, interleaved row per prediction.
+inline void checkOutput(const Mat& output, size_t rows, int width)
+{
+    CV_CheckTypeEQ(output.type(), CV_32FC1, "Expected float model output");
+    CV_Assert(output.isContinuous() && output.total() == rows * width);
+    CV_Assert(output.size[output.dims - 1] == width);
+}
+
 struct Box
 {
     float x1 = 0.f, y1 = 0.f, x2 = 0.f, y2 = 0.f;
