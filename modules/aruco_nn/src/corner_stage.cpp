@@ -128,8 +128,7 @@ std::vector<Point2f> fastHeat(const Mat& hmIn, float thr, int nmsRad, int win)
 
 struct Prep
 {
-    Mat f;
-    int x1 = 0, y1 = 0, w = 0, h = 0;
+    Rect roi;
     int boxIndex = -1;
 };
 
@@ -147,17 +146,9 @@ bool cornerQuads(const Mat& bgr, const std::vector<Box>& boxes, const std::vecto
     std::vector<Prep> preps;
     preps.reserve(boxes.size());
     for (size_t bi = 0; bi < boxes.size(); ++bi) {
-        if (resolved[bi]) continue;
         const Rect roi = cornerRoi(boxes[bi], bgr.size());
         if (roi.width < 4 || roi.height < 4) continue;
-        Mat crop;
-        resize(bgr(roi), crop, Size(64, 64), 0, 0, INTER_AREA);
-        Mat f;
-        double mn, mx;
-        minMaxLoc(crop.reshape(1), &mn, &mx);
-        const double scale = 1. / (mx - mn + 1e-9);
-        crop.convertTo(f, CV_32FC3, scale, -mn * scale);
-        preps.push_back({f, roi.x, roi.y, roi.width, roi.height, int(bi)});
+        preps.push_back({roi, int(bi)});
     }
     if (preps.empty()) return false;
 
@@ -167,9 +158,20 @@ bool cornerQuads(const Mat& bgr, const std::vector<Box>& boxes, const std::vecto
     const size_t kBatch = 16;
     for (size_t off = 0; off < preps.size(); off += kBatch) {
         const size_t n = std::min(kBatch, preps.size() - off);
-        std::vector<Mat> fs;
-        fs.reserve(n);
-        for (size_t i = 0; i < n; ++i) fs.push_back(preps[off + i].f);
+        // Dynamic quantization shares a scale across the batch. Removing
+        // individual crops can change the heatmaps of unresolved markers.
+        const auto first = preps.begin() + off;
+        if (std::all_of(first, first + n, [&](const Prep& p) { return resolved[p.boxIndex] != 0; }))
+            continue;
+        std::vector<Mat> fs(n);
+        for (size_t i = 0; i < n; ++i) {
+            Mat crop;
+            resize(bgr(preps[off + i].roi), crop, Size(64, 64), 0, 0, INTER_AREA);
+            double mn, mx;
+            minMaxLoc(crop.reshape(1), &mn, &mx);
+            const double scale = 1. / (mx - mn + 1e-9);
+            crop.convertTo(fs[i], CV_32FC3, scale, -mn * scale);
+        }
         Mat blob = dnn::blobFromImages(fs, 1.0, Size(64, 64), Scalar(), false,
                                        false, CV_32F);
         net.setInput(blob);
@@ -178,13 +180,15 @@ bool cornerQuads(const Mat& bgr, const std::vector<Box>& boxes, const std::vecto
         checkOutput(outs[0], n * 64, 64);
         CV_Assert(outs[0].size[0] == int(n));
         for (size_t i = 0; i < n; ++i) {
+            const Prep& p = preps[off + i];
+            if (resolved[p.boxIndex]) continue;
             Mat hm(64, 64, CV_32F, outs[0].ptr<float>(int(i)));
             auto cs = useFast ? fastHeat(hm, 0.30f, 8, 3) : decodeHeatmap(hm);
             if (cs.size() != 4) continue;
-            const Prep& p = preps[off + i];
             Quad q;
             for (int k = 0; k < 4; ++k)
-                q[k] = Point2f(p.x1 + cs[k].x * p.w, p.y1 + cs[k].y * p.h);
+                q[k] = Point2f(p.roi.x + cs[k].x * p.roi.width,
+                               p.roi.y + cs[k].y * p.roi.height);
             quads.push_back(q);
             boxIndices.push_back(p.boxIndex);
         }

@@ -44,10 +44,10 @@ struct CV_EXPORTS_W_SIMPLE ArucoNNParams
     CV_PROP_RW bool decodeDual;               //!< sample 64x64 Otsu and 32x32 adaptive bits (default true)
     CV_PROP_RW bool exactBitsForSmall;        //!< sizes 4 and 5 require exact bits (default true)
     CV_PROP_RW bool classicRefine;            //!< merge classic ROI detections and corners (default true)
-    /** With classicRefine, skip neural corner and decoder inference for proposals
-     * with one accepted classic marker and bounding-box IoU above 0.5. The INT8
-     * corner model uses dynamic quantization, so changing a batch may also change
-     * other detections. Disabled by default. */
+    /** With classicRefine, skip neural decoding for proposals with a single
+     * classic detection whose bounding-box IoU exceeds 0.5. Skip corner inference
+     * only for fully resolved batches. This may suppress a conflicting neural
+     * detection. Disabled by default. */
     CV_PROP_RW bool skipResolvedProposals;
     CV_PROP_RW double classicRoiExpand;       //!< classic ROI expansion per side (default 0.25)
     CV_PROP_RW float classicAssoc;            //!< classic/neural association radius in marker sides (default 0.35)
