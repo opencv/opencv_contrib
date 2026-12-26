@@ -466,5 +466,16 @@ TEST(Objdetect_QRCode_bug, issue_3478) {
     ASSERT_EQ("KFCVW50         ", outs[0]);
 }
 
+TEST(Objdetect_QRCode_bug, issue_3405_multithread) {
+    // a blank image goes through every binarizer; the race needs calls that run at the same time
+    const Mat blank(32, 32, CV_8UC1, Scalar(128));
+    wechat_qrcode::WeChatQRCode detector;
+    setNumThreads(std::max(2, getNumThreads()));
+    parallel_for_(Range(0, 16384), [&](const Range& range) {
+        for (int i = range.start; i < range.end; ++i)
+            EXPECT_TRUE(detector.detectAndDecode(blank).empty());
+    });
+}
+
 }  // namespace
 }  // namespace opencv_test
