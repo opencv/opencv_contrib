@@ -292,6 +292,66 @@ namespace cv { namespace cuda { namespace device
     #undef OPENCV_CUDA_IMPLEMENT_CVTCOLOR_8U32F
     #undef OPENCV_CUDA_IMPLEMENT_CVTCOLOR_8U32F_FULL
 
+    // Packed 4:2:2, one thread per pixel pair. Same fixed-point BT.601 math as cv::cvtColor.
+    // The source is read byte by byte, because a ROI may start at an odd column.
+    template <int dcn, int bIdx, int uIdx, int yIdx>
+    __global__ void YUV422_to_BGR_8u(const PtrStepSzb src, PtrStepSzb dst)
+    {
+        const int x = (blockIdx.x * blockDim.x + threadIdx.x) << 1;
+        const int y = blockIdx.y * blockDim.y + threadIdx.y;
+
+        if (x >= src.cols || y >= src.rows)
+            return;
+
+        const uchar* yuv = src.ptr(y) + x * 2;
+        uchar* bgr = dst.ptr(y) + x * dcn;
+
+        const int u = int(yuv[1 - yIdx + uIdx * 2]) - 128;
+        const int v = int(yuv[(3 - yIdx - uIdx * 2) % 4]) - 128;
+
+        const int shift = 20;
+        const int ruv = (1 << (shift - 1)) + 1673527 * v;
+        const int guv = (1 << (shift - 1)) - 852492 * v - 409993 * u;
+        const int buv = (1 << (shift - 1)) + 2116026 * u;
+
+        for (int i = 0; i < 2; ++i, bgr += dcn)
+        {
+            const int luma = ::max(0, int(yuv[yIdx + i * 2]) - 16) * 1220542;
+
+            bgr[bIdx] = cv::cudev::saturate_cast<uchar>((luma + buv) >> shift);
+            bgr[1] = cv::cudev::saturate_cast<uchar>((luma + guv) >> shift);
+            bgr[bIdx ^ 2] = cv::cudev::saturate_cast<uchar>((luma + ruv) >> shift);
+            if (dcn == 4)
+                bgr[3] = 255;
+        }
+    }
+
+    template <int dcn, int bIdx, int uIdx, int yIdx>
+    void YUV422_to_BGR_8u_gpu(PtrStepSzb src, PtrStepSzb dst, cudaStream_t stream)
+    {
+        const dim3 block(32, 8);
+        const dim3 grid(divUp(src.cols / 2, block.x), divUp(src.rows, block.y));
+
+        YUV422_to_BGR_8u<dcn, bIdx, uIdx, yIdx><<<grid, block, 0, stream>>>(src, dst);
+        CV_CUDEV_SAFE_CALL( cudaGetLastError() );
+
+        if (stream == 0)
+            CV_CUDEV_SAFE_CALL( cudaDeviceSynchronize() );
+    }
+
+    template void YUV422_to_BGR_8u_gpu<3, 0, 0, 1>(PtrStepSzb, PtrStepSzb, cudaStream_t); // UYVY
+    template void YUV422_to_BGR_8u_gpu<3, 2, 0, 1>(PtrStepSzb, PtrStepSzb, cudaStream_t); // UYVY
+    template void YUV422_to_BGR_8u_gpu<4, 0, 0, 1>(PtrStepSzb, PtrStepSzb, cudaStream_t); // UYVY
+    template void YUV422_to_BGR_8u_gpu<4, 2, 0, 1>(PtrStepSzb, PtrStepSzb, cudaStream_t); // UYVY
+    template void YUV422_to_BGR_8u_gpu<3, 0, 0, 0>(PtrStepSzb, PtrStepSzb, cudaStream_t); // YUY2
+    template void YUV422_to_BGR_8u_gpu<3, 2, 0, 0>(PtrStepSzb, PtrStepSzb, cudaStream_t); // YUY2
+    template void YUV422_to_BGR_8u_gpu<4, 0, 0, 0>(PtrStepSzb, PtrStepSzb, cudaStream_t); // YUY2
+    template void YUV422_to_BGR_8u_gpu<4, 2, 0, 0>(PtrStepSzb, PtrStepSzb, cudaStream_t); // YUY2
+    template void YUV422_to_BGR_8u_gpu<3, 0, 1, 0>(PtrStepSzb, PtrStepSzb, cudaStream_t); // YVYU
+    template void YUV422_to_BGR_8u_gpu<3, 2, 1, 0>(PtrStepSzb, PtrStepSzb, cudaStream_t); // YVYU
+    template void YUV422_to_BGR_8u_gpu<4, 0, 1, 0>(PtrStepSzb, PtrStepSzb, cudaStream_t); // YVYU
+    template void YUV422_to_BGR_8u_gpu<4, 2, 1, 0>(PtrStepSzb, PtrStepSzb, cudaStream_t); // YVYU
+
 }}}
 
 #endif

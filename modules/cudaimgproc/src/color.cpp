@@ -72,6 +72,9 @@ namespace cv { namespace cuda {
 
         template <int cn, typename Depth>
         void MHCdemosaic(PtrStepSz<Depth> src, int2 sourceOffset, PtrStepSz<Depth> dst, int2 firstRed, cudaStream_t stream);
+
+        template <int dcn, int bIdx, int uIdx, int yIdx>
+        void YUV422_to_BGR_8u_gpu(PtrStepSzb src, PtrStepSzb dst, cudaStream_t stream);
     }
 }}
 
@@ -1924,6 +1927,30 @@ namespace
     {
         bayer_to_gray(src, dst, true, true, stream);
     }
+
+    template <int defaultDcn, int bIdx, int uIdx, int yIdx>
+    void YUV422_to_BGR(InputArray _src, OutputArray _dst, int dcn, Stream& stream)
+    {
+        typedef void (*func_t)(PtrStepSzb src, PtrStepSzb dst, cudaStream_t stream);
+        static const func_t funcs[2] =
+        {
+            YUV422_to_BGR_8u_gpu<3, bIdx, uIdx, yIdx>,
+            YUV422_to_BGR_8u_gpu<4, bIdx, uIdx, yIdx>
+        };
+
+        if (dcn <= 0) dcn = defaultDcn;
+
+        GpuMat src = _src.getGpuMat();
+
+        CV_Assert( src.type() == CV_8UC2 );
+        CV_Assert( src.cols % 2 == 0 );
+        CV_Assert( dcn == 3 || dcn == 4 );
+
+        _dst.create(src.size(), CV_MAKE_TYPE(CV_8U, dcn));
+        GpuMat dst = _dst.getGpuMat();
+
+        funcs[dcn - 3](src, dst, StreamAccessor::getStream(stream));
+    }
 }
 
 ////////////////////////////////////////////////////////////////////////
@@ -2072,25 +2099,25 @@ void cv::cuda::cvtColor(InputArray src, OutputArray dst, int code, int dcn, Stre
         0,                      // CV_YUV2GRAY_420 = 106,
 
         //YUV 4:2:2 formats family
-        0,                      // CV_YUV2RGB_UYVY = 107,
-        0,                      // CV_YUV2BGR_UYVY = 108,
+        YUV422_to_BGR<3, 2, 0, 1>, // CV_YUV2RGB_UYVY = 107,
+        YUV422_to_BGR<3, 0, 0, 1>, // CV_YUV2BGR_UYVY = 108,
         0,                      // //CV_YUV2RGB_VYUY = 109,
         0,                      // //CV_YUV2BGR_VYUY = 110,
 
-        0,                      // CV_YUV2RGBA_UYVY = 111,
-        0,                      // CV_YUV2BGRA_UYVY = 112,
+        YUV422_to_BGR<4, 2, 0, 1>, // CV_YUV2RGBA_UYVY = 111,
+        YUV422_to_BGR<4, 0, 0, 1>, // CV_YUV2BGRA_UYVY = 112,
         0,                      // //CV_YUV2RGBA_VYUY = 113,
         0,                      // //CV_YUV2BGRA_VYUY = 114,
 
-        0,                      // CV_YUV2RGB_YUY2 = 115,
-        0,                      // CV_YUV2BGR_YUY2 = 116,
-        0,                      // CV_YUV2RGB_YVYU = 117,
-        0,                      // CV_YUV2BGR_YVYU = 118,
+        YUV422_to_BGR<3, 2, 0, 0>, // CV_YUV2RGB_YUY2 = 115,
+        YUV422_to_BGR<3, 0, 0, 0>, // CV_YUV2BGR_YUY2 = 116,
+        YUV422_to_BGR<3, 2, 1, 0>, // CV_YUV2RGB_YVYU = 117,
+        YUV422_to_BGR<3, 0, 1, 0>, // CV_YUV2BGR_YVYU = 118,
 
-        0,                      // CV_YUV2RGBA_YUY2 = 119,
-        0,                      // CV_YUV2BGRA_YUY2 = 120,
-        0,                      // CV_YUV2RGBA_YVYU = 121,
-        0,                      // CV_YUV2BGRA_YVYU = 122,
+        YUV422_to_BGR<4, 2, 0, 0>, // CV_YUV2RGBA_YUY2 = 119,
+        YUV422_to_BGR<4, 0, 0, 0>, // CV_YUV2BGRA_YUY2 = 120,
+        YUV422_to_BGR<4, 2, 1, 0>, // CV_YUV2RGBA_YVYU = 121,
+        YUV422_to_BGR<4, 0, 1, 0>, // CV_YUV2BGRA_YVYU = 122,
 
         0,                      // CV_YUV2GRAY_UYVY = 123,
         0,                      // CV_YUV2GRAY_YUY2 = 124,

@@ -139,6 +139,38 @@ PERF_TEST_P(Sz_Depth_Code, CvtColorBayer,
     }
 }
 
+PERF_TEST_P(Sz_Depth_Code, CvtColorYUV422,
+            Combine(CUDA_TYPICAL_MAT_SIZES,
+                    Values(CV_8U),
+                    Values(CvtColorInfo(2, 3, cv::COLOR_YUV2BGR_UYVY),
+                           CvtColorInfo(2, 4, cv::COLOR_YUV2BGRA_UYVY),
+                           CvtColorInfo(2, 3, cv::COLOR_YUV2BGR_YUY2),
+                           CvtColorInfo(2, 3, cv::COLOR_YUV2BGR_YVYU))))
+{
+    const cv::Size size = GET_PARAM(0);
+    const int depth = GET_PARAM(1);
+    const CvtColorInfo info = GET_PARAM(2);
+
+    cv::Mat src(size, CV_MAKETYPE(depth, info.scn));
+    declare.in(src, WARMUP_RNG);
+
+    if (PERF_RUN_CUDA())
+    {
+        const cv::cuda::GpuMat d_src(src);
+        cv::cuda::GpuMat dst;
+
+        TEST_CYCLE() cv::cuda::cvtColor(d_src, dst, info.code, info.dcn);
+    }
+    else
+    {
+        cv::Mat dst;
+
+        TEST_CYCLE() cv::cvtColor(src, dst, info.code, info.dcn);
+    }
+
+    SANITY_CHECK_NOTHING();
+}
+
 //////////////////////////////////////////////////////////////////////
 // Demosaicing
 
