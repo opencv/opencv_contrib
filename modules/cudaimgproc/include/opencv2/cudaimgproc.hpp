@@ -76,7 +76,9 @@ namespace cv { namespace cuda {
 
 /** @brief Converts an image from one color space to another.
 
-@param src Source image with CV_8U , CV_16U , or CV_32F depth and 1, 3, or 4 channels.
+@param src Source image with CV_8U , CV_16U , or CV_32F depth and 1, 3, or 4 channels. For the
+packed YUV 4:2:2 codes (UYVY, YUY2, YVYU to RGB, BGR, RGBA or BGRA) it must be CV_8UC2 with an
+even width.
 @param dst Destination image.
 @param code Color space conversion code. For details, see cvtColor .
 @param dcn Number of channels in the destination image. If the parameter is 0, the number of the

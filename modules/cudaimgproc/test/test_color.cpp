@@ -2292,6 +2292,124 @@ INSTANTIATE_TEST_CASE_P(CUDA_ImgProc, CvtColor, testing::Combine(
     WHOLE_SUBMAT));
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////////
+// cvtColor YUV 4:2:2
+
+#define YUV422_CODES testing::Values( \
+    (int)cv::COLOR_YUV2RGB_UYVY, (int)cv::COLOR_YUV2BGR_UYVY, (int)cv::COLOR_YUV2RGBA_UYVY, (int)cv::COLOR_YUV2BGRA_UYVY, \
+    (int)cv::COLOR_YUV2RGB_YUY2, (int)cv::COLOR_YUV2BGR_YUY2, (int)cv::COLOR_YUV2RGBA_YUY2, (int)cv::COLOR_YUV2BGRA_YUY2, \
+    (int)cv::COLOR_YUV2RGB_YVYU, (int)cv::COLOR_YUV2BGR_YVYU, (int)cv::COLOR_YUV2RGBA_YVYU, (int)cv::COLOR_YUV2BGRA_YVYU)
+
+PARAM_TEST_CASE(CvtColorYUV422, cv::cuda::DeviceInfo, cv::Size, int, UseRoi)
+{
+    cv::cuda::DeviceInfo devInfo;
+    cv::Size size;
+    int code;
+    bool useRoi;
+
+    virtual void SetUp()
+    {
+        devInfo = GET_PARAM(0);
+        size = GET_PARAM(1);
+        code = GET_PARAM(2);
+        useRoi = GET_PARAM(3);
+
+        cv::cuda::setDevice(devInfo.deviceID());
+    }
+};
+
+CUDA_TEST_P(CvtColorYUV422, Accuracy)
+{
+    cv::Mat src = randomMat(size, CV_8UC2, 0.0, 256.0);
+
+    cv::cuda::GpuMat dst;
+    cv::cuda::cvtColor(loadMat(src, useRoi), dst, code);
+
+    cv::Mat dst_gold;
+    cv::cvtColor(src, dst_gold, code);
+
+    EXPECT_MAT_NEAR(dst_gold, dst, 0.0);
+}
+
+INSTANTIATE_TEST_CASE_P(CUDA_ImgProc, CvtColorYUV422, testing::Combine(
+    ALL_DEVICES,
+    testing::Values(cv::Size(128, 128), cv::Size(114, 113), cv::Size(2, 1)),
+    YUV422_CODES,
+    WHOLE_SUBMAT));
+
+struct CvtColorYUV422Params : testing::TestWithParam<cv::cuda::DeviceInfo>
+{
+    virtual void SetUp()
+    {
+        cv::cuda::setDevice(GetParam().deviceID());
+    }
+};
+
+CUDA_TEST_P(CvtColorYUV422Params, OddColumnSrcRoiAndDstRoi)
+{
+    const cv::Mat src = randomMat(cv::Size(128, 64), CV_8UC2, 0.0, 256.0);
+    const cv::Rect srcRect(1, 3, 100, 50);
+    const cv::Rect dstRect(3, 5, 100, 50);
+
+    cv::cuda::GpuMat d_dst(cv::Size(128, 64), CV_8UC3, cv::Scalar::all(7));
+    cv::cuda::GpuMat d_dstRoi = d_dst(dstRect);
+    cv::cuda::cvtColor(loadMat(src)(srcRect), d_dstRoi, cv::COLOR_YUV2BGR_YUY2);
+
+    cv::Mat dst_gold(d_dst.size(), d_dst.type(), cv::Scalar::all(7));
+    cv::cvtColor(src(srcRect), dst_gold(dstRect), cv::COLOR_YUV2BGR_YUY2);
+
+    EXPECT_MAT_NEAR(dst_gold, d_dst, 0.0);
+}
+
+CUDA_TEST_P(CvtColorYUV422Params, DcnOverride)
+{
+    const cv::Mat src = randomMat(cv::Size(64, 32), CV_8UC2, 0.0, 256.0);
+
+    cv::cuda::GpuMat dst4;
+    cv::cuda::cvtColor(loadMat(src), dst4, cv::COLOR_YUV2RGB_UYVY, 4);
+    cv::Mat dst4_gold;
+    cv::cvtColor(src, dst4_gold, cv::COLOR_YUV2RGB_UYVY, 4);
+    EXPECT_MAT_NEAR(dst4_gold, dst4, 0.0);
+
+    cv::cuda::GpuMat dst3;
+    cv::cuda::cvtColor(loadMat(src), dst3, cv::COLOR_YUV2BGRA_YVYU, 3);
+    cv::Mat dst3_gold;
+    cv::cvtColor(src, dst3_gold, cv::COLOR_YUV2BGRA_YVYU, 3);
+    EXPECT_MAT_NEAR(dst3_gold, dst3, 0.0);
+}
+
+CUDA_TEST_P(CvtColorYUV422Params, StreamAndInPlace)
+{
+    const cv::Mat src = randomMat(cv::Size(640, 480), CV_8UC2, 0.0, 256.0);
+    cv::Mat dst_gold;
+    cv::cvtColor(src, dst_gold, cv::COLOR_YUV2BGR_UYVY);
+
+    cv::cuda::Stream stream;
+    cv::cuda::GpuMat d_src = loadMat(src), dst;
+    cv::cuda::cvtColor(d_src, dst, cv::COLOR_YUV2BGR_UYVY, 0, stream);
+    stream.waitForCompletion();
+    EXPECT_MAT_NEAR(dst_gold, dst, 0.0);
+
+    cv::cuda::cvtColor(d_src, d_src, cv::COLOR_YUV2BGR_UYVY);
+    EXPECT_MAT_NEAR(dst_gold, d_src, 0.0);
+}
+
+CUDA_TEST_P(CvtColorYUV422Params, BadInput)
+{
+    cv::cuda::GpuMat dst;
+    const cv::cuda::GpuMat oddWidth(2, 3, CV_8UC2, cv::Scalar::all(0));
+    const cv::cuda::GpuMat threeChannels(2, 4, CV_8UC3, cv::Scalar::all(0));
+    const cv::cuda::GpuMat good(2, 4, CV_8UC2, cv::Scalar::all(0));
+
+    EXPECT_THROW(cv::cuda::cvtColor(oddWidth, dst, cv::COLOR_YUV2BGR_UYVY), cv::Exception);
+    EXPECT_THROW(cv::cuda::cvtColor(threeChannels, dst, cv::COLOR_YUV2BGR_UYVY), cv::Exception);
+    EXPECT_THROW(cv::cuda::cvtColor(good, dst, cv::COLOR_YUV2BGR_UYVY, 2), cv::Exception);
+}
+
+INSTANTIATE_TEST_CASE_P(CUDA_ImgProc, CvtColorYUV422Params, ALL_DEVICES);
+
+#undef YUV422_CODES
+
+///////////////////////////////////////////////////////////////////////////////////////////////////////
 // Demosaicing
 
 struct Demosaicing : testing::TestWithParam<testing::tuple<cv::cuda::DeviceInfo, bool>>
