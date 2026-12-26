@@ -71,8 +71,8 @@ struct NeuralDecoder::Impl
     dnn::Net net;
     std::map<int, std::vector<Code>> codes;
 
-    Impl(const String& model, const std::vector<Dictionary>& dicts)
-        : net(dnn::readNetFromONNX(model))
+    Impl(const dnn::Net& model, const std::vector<Dictionary>& dicts)
+        : net(model)
     {
         for (size_t di = 0; di < dicts.size(); ++di) {
             const Dictionary& d = dicts[di];
@@ -96,14 +96,15 @@ struct NeuralDecoder::Impl
     }
 };
 
-NeuralDecoder::NeuralDecoder(const String& decoderModel,
+NeuralDecoder::NeuralDecoder(const dnn::Net& decoderNet,
                              const std::vector<Dictionary>& dictionaries)
-    : impl_(makePtr<Impl>(decoderModel, dictionaries))
+    : impl_(makePtr<Impl>(decoderNet, dictionaries))
 {
 }
 
 bool NeuralDecoder::decode(const Mat& gray, const Quad& quad,
-                           const ArucoNNParams& params, NeuralHit& hit) const
+                           const ArucoNNParams& params, bool multiDict,
+                           NeuralHit& hit) const
 {
     hit = NeuralHit();
     if (gray.empty()) return false;
@@ -143,6 +144,8 @@ bool NeuralDecoder::decode(const Mat& gray, const Quad& quad,
             if (bestD[si] == 0 || it == impl_->codes.end()) continue;
             const auto bits = sampleBits(bw, s);
             for (const auto& code : it->second) {
+                // Codewords are appended in dictionary order.
+                if (!multiDict && code.dict != 0) break;
                 const int d = Hamming()(bits.data(), code.bits.data(), s);
                 if (d < bestD[si]) { bestD[si] = d; bestCode[si] = code; }
                 if (d == 0) break;
@@ -154,7 +157,7 @@ bool NeuralDecoder::decode(const Mat& gray, const Quad& quad,
     tryArm(otsu);
     if (!adaptive.empty()) tryArm(adaptive);
 
-    float bestAdj = 1e9f, bestScore = 1e9f;
+    float bestScore = 1e9f;
     int chosenD = 0, chosenSize = 0;
     for (int k = 0; k < 3; ++k) {
         const int si = order[k];
@@ -162,14 +165,12 @@ bool NeuralDecoder::decode(const Mat& gray, const Quad& quad,
         const int s = SIZES[si];
         const float d = float(bestD[si]);
         const float score = d / float(s * s);
-        if (score < bestAdj) {
-            bestAdj = score;
+        if (score < bestScore) {
             bestScore = score;
             chosenD = bestD[si];
             chosenSize = s;
             hit.id = bestCode[si].id;
             hit.dictIndex = bestCode[si].dict;
-            hit.size = s;
             hit.rot = bestCode[si].rot;
         }
     }

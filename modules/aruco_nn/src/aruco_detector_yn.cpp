@@ -71,15 +71,13 @@ public:
                         const String& decoderModel,
                         const std::vector<Dictionary>& dictionaries,
                         const ArucoNNParams& params)
-        : decoderModel_(decoderModel),
-          detNet_(dnn::readNetFromONNX(detectorModel)),
+        : detNet_(dnn::readNetFromONNX(detectorModel)),
           cornerNet_(dnn::readNetFromONNX(cornerModel)),
-          dictionaries_(dictionaries),
+          decoderNet_(dnn::readNetFromONNX(decoderModel)),
           params_(params)
     {
-        CV_Assert(!dictionaries_.empty());
         CV_Assert(!params_.levelThresholds.empty());
-        rebuildDecoders();
+        setDictionaries(dictionaries);
     }
 
     void detectMarkers(InputArray image, OutputArrayOfArrays corners,
@@ -113,8 +111,11 @@ public:
     void setDictionaries(const std::vector<Dictionary>& dictionaries) CV_OVERRIDE
     {
         CV_Assert(!dictionaries.empty());
+        // Build the new codebook before replacing the working configuration.
+        Ptr<detail::NeuralDecoder> decoder = makePtr<detail::NeuralDecoder>(decoderNet_, dictionaries);
         dictionaries_ = dictionaries;
-        rebuildDecoders();
+        decoder_ = decoder;
+        rebuildClassicDetectors();
     }
 
     const DetectorParameters& getDetectorParameters() const CV_OVERRIDE
@@ -138,15 +139,6 @@ public:
     }
 
 private:
-    void rebuildDecoders()
-    {
-        single_ = makePtr<detail::NeuralDecoder>(decoderModel_,
-                                                 std::vector<Dictionary>{dictionaries_[0]});
-        multi_ = dictionaries_.size() == 1 ? single_ :
-            makePtr<detail::NeuralDecoder>(decoderModel_, dictionaries_);
-        rebuildClassicDetectors();
-    }
-
     void rebuildClassicDetectors()
     {
         classicSingle_ = makePtr<aruco::ArucoDetector>(
@@ -192,11 +184,9 @@ private:
         std::vector<int> boxIndices;
         detail::cornerQuads(bgr, boxes, resolved, cornerNet_, params_, quads, boxIndices);
 
-        const Ptr<detail::NeuralDecoder>& decoder = multiDict ? multi_ : single_;
-
         for (size_t i = 0; i < quads.size(); ++i) {
             detail::NeuralHit h;
-            if (decoder->decode(gray, quads[i], params_, h))
+            if (decoder_->decode(gray, quads[i], params_, multiDict, h))
                 detail::recordHit(h, boxIndices[i], boxes, decoded, hits);
         }
         // same-id duplicates across proposal boxes: keep the better decode
@@ -254,11 +244,10 @@ private:
         }
     }
 
-    String decoderModel_;
-    dnn::Net detNet_, cornerNet_;
+    dnn::Net detNet_, cornerNet_, decoderNet_;
     std::vector<Dictionary> dictionaries_;
     ArucoNNParams params_;
-    Ptr<detail::NeuralDecoder> single_, multi_;
+    Ptr<detail::NeuralDecoder> decoder_;
     Ptr<aruco::ArucoDetector> classicSingle_, classicMulti_;
 };
 

@@ -330,6 +330,27 @@ TEST(ArucoDetectorYN, multi_dictionary_indices)
     EXPECT_EQ(1, dictOf[3]);
 }
 
+TEST(ArucoDetectorYN, neural_first_dictionary_isolation)
+{
+    const Dictionary small = getPredefinedDictionary(DICT_4X4_50);
+    const Dictionary large = getPredefinedDictionary(DICT_4X4_100);
+    ArucoNNParams params;
+    params.classicRefine = false;
+    Ptr<ArucoDetectorYN> det = makeDetector({small, large}, params);
+    Mat canvas(400, 600, CV_8UC3, Scalar::all(255));
+    pasteMarker(canvas, large, 73, Point(100, 100), 140);
+    std::vector<std::vector<Point2f>> corners;
+    std::vector<int> ids, indices;
+    det->detectMarkersMultiDict(canvas, corners, ids, noArray(), indices);
+    ASSERT_EQ(1u, ids.size());
+    EXPECT_EQ(73, ids[0]);
+    ASSERT_EQ(1u, indices.size());
+    EXPECT_EQ(1, indices[0]);
+    det->detectMarkers(canvas, corners, ids);
+    EXPECT_TRUE(ids.empty());
+    EXPECT_TRUE(corners.empty());
+}
+
 TEST(ArucoDetectorYN, classic_refine_corners)
 {
     ArucoNNParams params;

@@ -41,7 +41,6 @@ struct NeuralHit
     Quad quad;
     int id = -1;
     int dictIndex = -1;
-    int size = 0;
     int rot = 0;
     float score = 0.f;       // normalized Hamming
     float confidence = 0.f; // neural match or classic source proposal score
@@ -97,10 +96,10 @@ bool cornerQuads(const Mat& bgr, const std::vector<Box>& boxes, const std::vecto
 class NeuralDecoder
 {
 public:
-    NeuralDecoder(const String& decoderModel,
+    NeuralDecoder(const dnn::Net& decoderNet,
                   const std::vector<Dictionary>& dictionaries);
     bool decode(const Mat& gray, const Quad& quad, const ArucoNNParams& params,
-                NeuralHit& hit) const;
+                bool multiDict, NeuralHit& hit) const;
 
 private:
     struct Impl;

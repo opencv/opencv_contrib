@@ -37,7 +37,6 @@ void classicRefine(const Mat& gray, const std::vector<Box>& boxes,
             NeuralHit h;
             h.id = ids[k];
             h.dictIndex = k < dictIdx.size() ? dictIdx[k] : 0;
-            h.size = detector.getDictionaries()[h.dictIndex].markerSize;
             h.score = 0.f;
             h.src = 1;
             for (int j = 0; j < 4; ++j)
