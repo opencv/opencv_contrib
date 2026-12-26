@@ -617,6 +617,24 @@ INSTANTIATE_TEST_CASE_P(CUDA_Filters, Erode, testing::Combine(
     testing::Values(Iterations(1), Iterations(2), Iterations(3)),
     WHOLE_SUBMAT));
 
+TEST(CUDA_Filters, MorphSquareKernelWholeImage)
+{
+    for (int ksz : {5, 7})
+    {
+        const cv::Mat src = randomMat(cv::Size(64, 64), CV_8UC1);
+        const cv::Mat kernel = cv::Mat::ones(ksz, ksz, CV_8UC1);
+        for (int op : {cv::MORPH_ERODE, cv::MORPH_DILATE})
+        {
+            cv::Ptr<cv::cuda::Filter> f = cv::cuda::createMorphologyFilter(op, CV_8UC1, kernel);
+            cv::cuda::GpuMat dst;
+            f->apply(cv::cuda::GpuMat(src), dst);
+            cv::Mat gold;
+            cv::morphologyEx(src, gold, op, kernel);
+            EXPECT_MAT_NEAR(gold, dst, 0.0) << "ksize=" << ksz << " op=" << op;
+        }
+    }
+}
+
 /////////////////////////////////////////////////////////////////////////////////////////////////
 // Dilate
 
