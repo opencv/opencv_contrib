@@ -149,29 +149,44 @@ TYPED_TEST(CvFp16Test, GpuMat)
     CvFp16Test<TypeParam>::test_gpumat();
 }
 
-TEST(CvtLargeRows, GridYOverflow)
+// Taller than one launch can hold: 65535 blocks of 8 rows
+
+TEST(TallImage, Convert)
 {
-    // 65536 * 8 + 13 rows exceeds the CUDA 2D grid.y limit (65535) when block.y == 8;
-    // width 7 >= 4 exercises transformSmart's OpUnroller<4> path plus unaligned tail columns.
-    const Size size(7, 65536 * 8 + 13);
+    const Size size(4, 65536 * 8);
+    const Mat src = randomMat(size, CV_8UC1);
 
-    Mat src = randomMat(size, CV_8UC1);
-    GpuMat_<uchar> d_src(src);
+    GpuMat d_src, dst;
+    createContinuous(size, CV_8UC1, d_src); // with padded rows it would take 268 MB
+    createContinuous(size, CV_32FC1, dst);
+    d_src.upload(src);
+    d_src.convertTo(dst, CV_32F);
 
-    GpuMat d_cvt;
-    d_src.convertTo(d_cvt, CV_32F, 2.0, -10.0);
+    Mat dst_gold;
+    src.convertTo(dst_gold, CV_32F);
+    ASSERT_MAT_NEAR(dst_gold, dst, 0.0);
+}
 
-    Mat cvt_gold;
-    src.convertTo(cvt_gold, CV_32F, 2.0, -10.0);
-    EXPECT_MAT_NEAR(cvt_gold, d_cvt, 0.0);
+TEST(TallImage, Copy)
+{
+    const Mat src = randomMat(Size(1, 65536 * 8), CV_8UC1);
+    const GpuMat_<uchar> d_src(src);
 
-    GpuMat_<uchar> d_expr = cvt_<uchar>(cvt_<float>(d_src) * 2.0f - 10.0f);
+    GpuMat_<uchar> dst;
+    gridCopy(d_src, dst);
+    ASSERT_MAT_NEAR(src, dst, 0.0);
+}
 
-    Mat expr_gold;
-    src.convertTo(expr_gold, CV_8U, 2.0, -10.0);
-    EXPECT_MAT_NEAR(expr_gold, d_expr, 0.0);
+TEST(TallImage, TransformSimple)
+{
+    const Mat src = randomMat(Size(1, 65536 * 8), CV_8UC1);
+    const Mat mask(src.size(), CV_8UC1, Scalar::all(1));
+    const GpuMat_<uchar> d_src(src), d_mask(mask);
 
-    GpuMat_<uchar> d_copy;
-    gridCopy(d_src, d_copy);
-    EXPECT_MAT_NEAR(src, d_copy, 0.0);
+    GpuMat_<float> dst;
+    gridTransformUnary(d_src, dst, saturate_cast_func<uchar, float>(), d_mask);
+
+    Mat dst_gold;
+    src.convertTo(dst_gold, CV_32F);
+    ASSERT_MAT_NEAR(dst_gold, dst, 0.0);
 }

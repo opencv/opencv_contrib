@@ -84,6 +84,24 @@ __host__ __device__ __forceinline__ int divUp(int total, int grain)
     return (total + grain - 1) / grain;
 }
 
+// launchChunks
+
+// A launch takes at most 65535 blocks in grid.y. Splits a taller grid: launch(chunk, first block row of the chunk)
+template <class Launch>
+__host__ void launchChunks(dim3 grid, const Launch& launch)
+{
+    if (grid.x == 0 || grid.y == 0)
+        return;
+
+    const int grid_y = static_cast<int>(grid.y);
+
+    for (int y0 = 0; y0 < grid_y; y0 += 65535)
+    {
+        grid.y = std::min(grid_y - y0, 65535);
+        launch(grid, y0);
+    }
+}
+
 // math constants
 
 #define CV_PI_F   ((float)CV_PI)
