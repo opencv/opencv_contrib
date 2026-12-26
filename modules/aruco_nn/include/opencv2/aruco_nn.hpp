@@ -47,9 +47,9 @@ struct CV_EXPORTS_W_SIMPLE ArucoNNParams
     CV_PROP_RW bool classicRefine;            //!< merge classic ROI detections and corners (default true)
     CV_PROP_RW double classicRoiExpand;       //!< classic ROI expansion per side (default 0.25)
     CV_PROP_RW float classicAssoc;            //!< classic/neural association radius in marker sides (default 0.35)
-    CV_PROP_RW DetectorParameters detectorParams; //!< base classic parameters used by classicRefine
+    CV_PROP_RW cv::aruco::DetectorParameters detectorParams; //!< base classic parameters used by classicRefine
 
-    ArucoNNParams();
+    CV_WRAP ArucoNNParams();
 };
 
 /** @brief Neural ArUco marker detector (YuNet proposals + neural corners/decoder).
@@ -79,14 +79,14 @@ public:
     CV_WRAP static Ptr<ArucoDetectorYN> create(CV_WRAP_FILE_PATH const String& detectorModel,
                                                CV_WRAP_FILE_PATH const String& cornerModel,
                                                CV_WRAP_FILE_PATH const String& decoderModel,
-                                               const Dictionary& dictionary,
+                                               const cv::aruco::Dictionary& dictionary,
                                                const ArucoNNParams& params = ArucoNNParams());
 
     /** @overload */
     CV_WRAP static Ptr<ArucoDetectorYN> create(CV_WRAP_FILE_PATH const String& detectorModel,
                                                CV_WRAP_FILE_PATH const String& cornerModel,
                                                CV_WRAP_FILE_PATH const String& decoderModel,
-                                               const std::vector<Dictionary>& dictionaries,
+                                               const std::vector<cv::aruco::Dictionary>& dictionaries,
                                                const ArucoNNParams& params = ArucoNNParams());
 
     /** @brief Detects markers using the first configured dictionary.
@@ -120,13 +120,13 @@ public:
                                                     OutputArray markersConfidence,
                                                     OutputArrayOfArrays rejectedImgPoints = noArray()) = 0;
 
-    CV_WRAP virtual std::vector<Dictionary> getDictionaries() const = 0;
+    CV_WRAP virtual std::vector<cv::aruco::Dictionary> getDictionaries() const = 0;
 
     /** @brief Replaces the dictionary whitelist and rebuilds the codebook. Empty input throws. */
-    CV_WRAP virtual void setDictionaries(const std::vector<Dictionary>& dictionaries) = 0;
+    CV_WRAP virtual void setDictionaries(const std::vector<cv::aruco::Dictionary>& dictionaries) = 0;
 
-    CV_WRAP virtual const DetectorParameters& getDetectorParameters() const = 0;
-    CV_WRAP virtual void setDetectorParameters(const DetectorParameters& detectorParameters) = 0;
+    CV_WRAP virtual const cv::aruco::DetectorParameters& getDetectorParameters() const = 0;
+    CV_WRAP virtual void setDetectorParameters(const cv::aruco::DetectorParameters& detectorParameters) = 0;
 
     CV_WRAP virtual ArucoNNParams getParams() const = 0;
     CV_WRAP virtual void setParams(const ArucoNNParams& params) = 0;

@@ -47,7 +47,7 @@ static Ptr<ArucoDetectorYN> makePerfDetector()
                                    getPredefinedDictionary(DICT_4X4_50));
 }
 
-PERF_TEST(ArucoDetectorYN, detect_960)
+PERF_TEST(ArucoDetectorYN, detect_1080p)
 {
     Ptr<ArucoDetectorYN> det = makePerfDetector();
     Mat img = makeCanvas(1920, 1080, 80);
@@ -60,7 +60,7 @@ PERF_TEST(ArucoDetectorYN, detect_960)
     SANITY_CHECK_NOTHING();
 }
 
-PERF_TEST(ArucoDetectorYN, detect_1280)
+PERF_TEST(ArucoDetectorYN, detect_4k)
 {
     Ptr<ArucoDetectorYN> det = makePerfDetector();
     Mat img = makeCanvas(3840, 2160, 96);

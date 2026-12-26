@@ -14,13 +14,19 @@ set(aruco_nn_decoder_md5 "dfa0223ee9abfdb3514171cc23c51280")
 
 set(aruco_nn_stages detector corner decoder)
 
-# Default mirrors; filled by tools/pin_aruco_nn_model_urls.py once the model
-# repository is pushed (pinned commit, raw URLs).
+# Pinned model URLs. Accept the original lowercase stage names as a fallback.
 set(aruco_nn_detector_default_url "https://raw.githubusercontent.com/LiaoZiqi-GZFLS/aruco_nn_models/f6ff8cf2df325ac745a86694742f6116a0b50bf2/aruco_yunet_w32.onnx")
 set(aruco_nn_corner_default_url "https://raw.githubusercontent.com/LiaoZiqi-GZFLS/aruco_nn_models/f6ff8cf2df325ac745a86694742f6116a0b50bf2/aruco_corner_hm_int8.onnx")
 set(aruco_nn_decoder_default_url "https://raw.githubusercontent.com/LiaoZiqi-GZFLS/aruco_nn_models/f6ff8cf2df325ac745a86694742f6116a0b50bf2/aruco_decoder_md64.onnx")
 foreach(stage ${aruco_nn_stages})
-  set(_url "${OPENCV_ARUCO_NN_${stage}_URL}")
+  string(TOUPPER "${stage}" _stage)
+  set(_url "${OPENCV_ARUCO_NN_${_stage}_URL}")
+  if(NOT _url)
+    set(_url "$ENV{OPENCV_ARUCO_NN_${_stage}_URL}")
+  endif()
+  if(NOT _url)
+    set(_url "${OPENCV_ARUCO_NN_${stage}_URL}")
+  endif()
   if(NOT _url)
     set(_url "$ENV{OPENCV_ARUCO_NN_${stage}_URL}")
   endif()

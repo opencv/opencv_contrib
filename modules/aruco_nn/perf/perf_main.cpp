@@ -3,19 +3,5 @@
 // of this distribution and at http://opencv.org/license.html.
 #include "perf_precomp.hpp"
 
-static
-void initTests()
-{
-#ifdef HAVE_OPENCV_DNN
-    const char* extraTestDataPath =
-#ifdef WINRT
-        NULL;
-#else
-        getenv("OPENCV_DNN_TEST_DATA_PATH");
-#endif
-    if (extraTestDataPath)
-        cvtest::addDataSearchPath(extraTestDataPath);
-#endif  // HAVE_OPENCV_DNN
-}
-
-CV_PERF_TEST_MAIN(aruco_nn, initTests())
+CV_PERF_TEST_MAIN(aruco_nn, cvtest::addDataSearchSubDirectory("cv"),
+                  cvtest::addDataSearchEnv("OPENCV_DNN_TEST_DATA_PATH"))
