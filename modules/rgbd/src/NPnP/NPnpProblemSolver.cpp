@@ -1,65 +1,28 @@
-/*M///////////////////////////////////////////////////////////////////////////////////////
-//
-//  IMPORTANT: READ BEFORE DOWNLOADING, COPYING, INSTALLING OR USING.
-//
-//  By downloading, copying, installing or using the software you agree to this license.
-//  If you do not agree to this license, do not download, install,
-//  copy or use the software.
-//
-//
-//                           License Agreement
-//                For Open Source Computer Vision Library
-//
-// Copyright (C) 2000-2008, Intel Corporation, all rights reserved.
-// Copyright (C) 2009, Willow Garage Inc., all rights reserved.
-// Third party copyrights are property of their respective owners.
-//
-// Redistribution and use in source and binary forms, with or without modification,
-// are permitted provided that the following conditions are met:
-//
-//   * Redistribution's of source code must retain the above copyright notice,
-//     this list of conditions and the following disclaimer.
-//
-//   * Redistribution's in binary form must reproduce the above copyright notice,
-//     this list of conditions and the following disclaimer in the documentation
-//     and/or other materials provided with the distribution.
-//
-//   * The name of the copyright holders may not be used to endorse or promote products
-//     derived from this software without specific prior written permission.
-//
-// This software is provided by the copyright holders and contributors "as is" and
-// any express or implied warranties, including, but not limited to, the implied
-// warranties of merchantability and fitness for a particular purpose are disclaimed.
-// In no event shall the Intel Corporation or contributors be liable for any direct,
-// indirect, incidental, special, exemplary, or consequential damages
-// (including, but not limited to, procurement of substitute goods or services;
-// loss of use, data, or profits; or business interruption) however caused
-// and on any theory of liability, whether in contract, strict liability,
-// or tort (including negligence or otherwise) arising in any way out of
-// the use of this software, even if advised of the possibility of such damage.
-//
-//M*/
+// This file is part of OpenCV project.
+// It is subject to the license terms in the LICENSE file found in the top-level directory
+// of this distribution and at http://opencv.org/license.html
+
+#include "../precomp.hpp"
+
 #ifdef HAVE_EIGEN
 #include "NPnpProblemSolver.h"
 #include "DualVar.h"
-#include "../Utils_Npnp/Parsing.h"
-#include <iostream>
 #include <utility>
 
 namespace NPnP
 {
     PnpProblemSolver::PnpProblemSolver(
-        const SparseRowMatrix &A_rows, const SparseColMatrix &A_cols,
-        const SparseColMatrix &c_vec,
-        RowMatrix<NUM_CONSTRAINTS, Y_SIZE> zero_sub_A_rows,
-        ColMatrix<NUM_CONSTRAINTS, Y_SIZE> zero_sub_A_cols,
-        ColMatrix<NUM_CONSTRAINTS, NUM_CONSTRAINTS> zero_mat_15_15,
-        ColVector<Y_SIZE> init_y, std::shared_ptr<DualVar> dual_var)
-        : A_rows(A_rows), A_cols(A_cols), c_vec(c_vec),
-          zero_sub_A_rows(std::move(zero_sub_A_rows)),
-          zero_sub_A_cols(std::move(zero_sub_A_cols)),
-          zero_mat_15_15(std::move(zero_mat_15_15)), init_y(std::move(init_y)),
-          dual_var(std::move(dual_var)) {}
+        const SparseRowMatrix &a_A_rows, const SparseColMatrix &a_A_cols,
+        const SparseColMatrix &a_c_vec,
+        RowMatrix<NUM_CONSTRAINTS, Y_SIZE> a_zero_sub_A_rows,
+        ColMatrix<NUM_CONSTRAINTS, Y_SIZE> a_zero_sub_A_cols,
+        ColMatrix<NUM_CONSTRAINTS, NUM_CONSTRAINTS> a_zero_mat_15_15,
+        ColVector<Y_SIZE> a_init_y, std::shared_ptr<DualVar> a_dual_var)
+        : A_rows(a_A_rows), A_cols(a_A_cols), c_vec(a_c_vec),
+          zero_sub_A_rows(std::move(a_zero_sub_A_rows)),
+          zero_sub_A_cols(std::move(a_zero_sub_A_cols)),
+          zero_mat_15_15(std::move(a_zero_mat_15_15)), init_y(std::move(a_init_y)),
+          dual_var(std::move(a_dual_var)) {}
 
     std::shared_ptr<PnpProblemSolver> PnpProblemSolver::init()
     {

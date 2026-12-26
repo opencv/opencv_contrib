@@ -16,6 +16,7 @@
 #include "opencv2/rgbd/large_kinfu.hpp"
 #include "opencv2/rgbd/detail/pose_graph.hpp"
 #include "opencv2/rgbd/colored_kinfu.hpp"
+#include "opencv2/rgbd/newton_pnp.hpp"
 
 
 /** @defgroup rgbd RGB-Depth Processing

@@ -1,44 +1,9 @@
-/*M///////////////////////////////////////////////////////////////////////////////////////
-//
-//  IMPORTANT: READ BEFORE DOWNLOADING, COPYING, INSTALLING OR USING.
-//
-//  By downloading, copying, installing or using the software you agree to this license.
-//  If you do not agree to this license, do not download, install,
-//  copy or use the software.
-//
-//
-//                           License Agreement
-//                For Open Source Computer Vision Library
-//
-// Copyright (C) 2000-2008, Intel Corporation, all rights reserved.
-// Copyright (C) 2009, Willow Garage Inc., all rights reserved.
-// Third party copyrights are property of their respective owners.
-//
-// Redistribution and use in source and binary forms, with or without modification,
-// are permitted provided that the following conditions are met:
-//
-//   * Redistribution's of source code must retain the above copyright notice,
-//     this list of conditions and the following disclaimer.
-//
-//   * Redistribution's in binary form must reproduce the above copyright notice,
-//     this list of conditions and the following disclaimer in the documentation
-//     and/or other materials provided with the distribution.
-//
-//   * The name of the copyright holders may not be used to endorse or promote products
-//     derived from this software without specific prior written permission.
-//
-// This software is provided by the copyright holders and contributors "as is" and
-// any express or implied warranties, including, but not limited to, the implied
-// warranties of merchantability and fitness for a particular purpose are disclaimed.
-// In no event shall the Intel Corporation or contributors be liable for any direct,
-// indirect, incidental, special, exemplary, or consequential damages
-// (including, but not limited to, procurement of substitute goods or services;
-// loss of use, data, or profits; or business interruption) however caused
-// and on any theory of liability, whether in contract, strict liability,
-// or tort (including negligence or otherwise) arising in any way out of
-// the use of this software, even if advised of the possibility of such damage.
-//
-//M*/
+// This file is part of OpenCV project.
+// It is subject to the license terms in the LICENSE file found in the top-level directory
+// of this distribution and at http://opencv.org/license.html
+
+#include "../precomp.hpp"
+
 #ifdef HAVE_EIGEN
 #include "../Utils_Npnp/Definitions.h"
 #include "DualVar.h"
@@ -48,46 +13,11 @@
 #include <Eigen/Cholesky>
 #include <Eigen/Eigenvalues>
 #include <Eigen/LU>
-#include <chrono>
 #include <functional>
-#include <iostream>
 #include <memory>
 
 namespace NPnP
 {
-
-    double calc_cost(Eigen::Vector4d quats,
-                     std::shared_ptr<PnpObjective> objective)
-    {
-        auto q1 = quats.x();
-        auto q2 = quats.y();
-        auto q3 = quats.z();
-        auto q4 = quats.w();
-        auto q11 = q1 * q1;
-        auto q12 = q1 * q2;
-        auto q13 = q1 * q3;
-        auto q14 = q1 * q4;
-        auto q22 = q2 * q2;
-        auto q23 = q2 * q3;
-        auto q24 = q2 * q4;
-        auto q33 = q3 * q3;
-        auto q34 = q3 * q4;
-        auto q44 = q4 * q4;
-        ColVector<9> rotation;
-        rotation << q11 + q22 - q33 - q44, 2 * q23 + 2 * q14, 2 * q24 - 2 * q13,
-            2 * q23 - 2 * q14, q11 + q33 - q22 - q44, 2 * q34 + 2 * q12,
-            2 * q24 + 2 * q13, 2 * q34 - 2 * q12, q11 + q44 - q22 - q33;
-        auto sum_cost = (rotation.transpose() * objective->M * rotation).eval()(0, 0);
-        return sum_cost / objective->sum_weights;
-    }
-
-    void print_vec(Eigen::Vector4d vec)
-    {
-        std::cout << vec.x() << " ";
-        std::cout << vec.y() << " ";
-        std::cout << vec.z() << " ";
-        std::cout << vec.w() << " ";
-    }
 
     void PnpProblemSolver::line_search(
         const ColVector<Y_SIZE> &delta_y,
@@ -134,11 +64,37 @@ namespace NPnP
         dual_var->set_y_vec(dual_var->y_vec + result * delta_y, A_rows, c_vec);
     }
 
+    // A planar object has two poses with the same error, one of them behind the camera. The relaxation then
+    // converges to a mix of both, and the quaternion read from it is not close to either. Both solutions lie in
+    // the span of the two main eigenvectors of the second moments, so look for the best start point there.
+    Eigen::Vector4d PnpProblemSolver::best_quaternion_in_dominant_plane(
+        std::shared_ptr<PnpObjective> pnp_objective)
+    {
+        const int num_angles = 16;
+        Eigen::SelfAdjointEigenSolver<Eigen::Matrix4d> eig(dual_var->second_moments());
+        const Eigen::Vector4d u = eig.eigenvectors().col(3), v = eig.eigenvectors().col(2);
+
+        Eigen::Vector4d best = u;
+        double best_cost = PnpResult(u, pnp_objective).cost();
+        for (int i = 1; i < num_angles; i++)
+        {
+            const double angle = CV_PI * i / num_angles;
+            const Eigen::Vector4d q = std::cos(angle) * u + std::sin(angle) * v;
+            const double cost = PnpResult(q, pnp_objective).cost();
+            if (cost < best_cost)
+            {
+                best_cost = cost;
+                best = q;
+            }
+        }
+        return best;
+    }
+
     void PnpProblemSolver::centering_step(
         const std::function<double(const ColVector<Y_SIZE> &)> &obj_func,
         const std::function<const Eigen::VectorXd &(DualVar &)> &gen_grad,
         const std::function<const Eigen::MatrixXd &(DualVar &)> &gen_hess,
-        int outer_iteration, bool &is_last_iter, PnpResult &pnp_result,
+        PnpResult &pnp_result,
         std::shared_ptr<PnpObjective> pnp_objective,
         std::shared_ptr<BarrierMethodSettings> barrier_method_settings)
     {
@@ -165,7 +121,7 @@ namespace NPnP
             this->line_search(delta_y, obj_func, barrier_method_settings);
 
             if ((inner_iteration >= barrier_method_settings->max_inner_iterations) ||
-                (distance_to_optimal < 1.0))
+                !(distance_to_optimal >= 1.0)) // also stops on NaN
             {
 
                 auto current_quats = dual_var->extract_quaternions();
@@ -175,6 +131,12 @@ namespace NPnP
                 current_result =
                     PnpResult(this->perform_local_search(pnp_objective, current_quats),
                               pnp_objective);
+                if (current_result.cost() < pnp_result.cost())
+                    pnp_result = current_result;
+                current_result = PnpResult(
+                    this->perform_local_search(
+                        pnp_objective, best_quaternion_in_dominant_plane(pnp_objective)),
+                    pnp_objective);
                 if (current_result.cost() < pnp_result.cost())
                     pnp_result = current_result;
                 break;
@@ -215,12 +177,11 @@ namespace NPnP
 
         PnpResult pnp_result(dual_var->extract_quaternions(), pnp_objective);
 
-        for (int outer_iteration = 1; !is_last_iter; outer_iteration++)
+        while (!is_last_iter)
         {
             is_last_iter = t * barrier_method_settings->miu >
                            1.0 / barrier_method_settings->epsilon;
-            this->centering_step(obj_func, calc_grad, calc_hess, outer_iteration,
-                                 is_last_iter, pnp_result, pnp_objective,
+            this->centering_step(obj_func, calc_grad, calc_hess, pnp_result, pnp_objective,
                                  barrier_method_settings);
             t *= barrier_method_settings->miu;
         }

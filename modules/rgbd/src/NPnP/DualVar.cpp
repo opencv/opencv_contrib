@@ -1,44 +1,9 @@
-/*M///////////////////////////////////////////////////////////////////////////////////////
-//
-//  IMPORTANT: READ BEFORE DOWNLOADING, COPYING, INSTALLING OR USING.
-//
-//  By downloading, copying, installing or using the software you agree to this license.
-//  If you do not agree to this license, do not download, install,
-//  copy or use the software.
-//
-//
-//                           License Agreement
-//                For Open Source Computer Vision Library
-//
-// Copyright (C) 2000-2008, Intel Corporation, all rights reserved.
-// Copyright (C) 2009, Willow Garage Inc., all rights reserved.
-// Third party copyrights are property of their respective owners.
-//
-// Redistribution and use in source and binary forms, with or without modification,
-// are permitted provided that the following conditions are met:
-//
-//   * Redistribution's of source code must retain the above copyright notice,
-//     this list of conditions and the following disclaimer.
-//
-//   * Redistribution's in binary form must reproduce the above copyright notice,
-//     this list of conditions and the following disclaimer in the documentation
-//     and/or other materials provided with the distribution.
-//
-//   * The name of the copyright holders may not be used to endorse or promote products
-//     derived from this software without specific prior written permission.
-//
-// This software is provided by the copyright holders and contributors "as is" and
-// any express or implied warranties, including, but not limited to, the implied
-// warranties of merchantability and fitness for a particular purpose are disclaimed.
-// In no event shall the Intel Corporation or contributors be liable for any direct,
-// indirect, incidental, special, exemplary, or consequential damages
-// (including, but not limited to, procurement of substitute goods or services;
-// loss of use, data, or profits; or business interruption) however caused
-// and on any theory of liability, whether in contract, strict liability,
-// or tort (including negligence or otherwise) arising in any way out of
-// the use of this software, even if advised of the possibility of such damage.
-//
-//M*/
+// This file is part of OpenCV project.
+// It is subject to the license terms in the LICENSE file found in the top-level directory
+// of this distribution and at http://opencv.org/license.html
+
+#include "../precomp.hpp"
+
 #ifdef HAVE_EIGEN
 #include "DualVar.h"
 #include "../Utils_Npnp/Definitions.h"
@@ -62,10 +27,10 @@ namespace NPnP
         auto q33 = y_vec[11];
         auto q34 = y_vec[12];
         auto q44 = y_vec[13];
-        double q1;
-        double q2;
-        double q3;
-        double q4;
+        double q1 = 1.0;
+        double q2 = 0.0;
+        double q3 = 0.0;
+        double q4 = 0.0;
 
         if (q11 > eps)
         {
@@ -97,7 +62,17 @@ namespace NPnP
         }
         Eigen::Vector4d quats(q1, q2, q3, q4);
         quats.normalize();
-        return std::move(quats);
+        return quats;
+    }
+
+    Eigen::Matrix4d DualVar::second_moments() const
+    {
+        Eigen::Matrix4d res;
+        res << y_vec[4], y_vec[5], y_vec[6], y_vec[7],
+            y_vec[5], y_vec[8], y_vec[9], y_vec[10],
+            y_vec[6], y_vec[9], y_vec[11], y_vec[12],
+            y_vec[7], y_vec[10], y_vec[12], y_vec[13];
+        return res;
     }
 
     DualVar::DualVar(ColVector<Y_SIZE> a_y_vec, ColVector<NUM_CONSTRAINTS> a_zero_vars,
@@ -115,11 +90,7 @@ namespace NPnP
     {
         this->gradient_helper_vec = Eigen::VectorXd(A_ROWS);
         this->gradient_vec = Eigen::VectorXd(Y_SIZE);
-        this->hessian_helper_mat = Eigen::MatrixXd::Zero(A_ROWS, A_ROWS);
         this->hessian_mat = Eigen::MatrixXd::Zero(Y_SIZE, Y_SIZE);
-        this->hessian_multiplication_mat =
-            Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>(
-                Y_SIZE, A_ROWS);
         this->equation_result = Eigen::VectorXd(Y_SIZE + NUM_CONSTRAINTS);
         this->res_vec_84 = Eigen::VectorXd::Zero(Y_SIZE + NUM_CONSTRAINTS);
         this->temp_vec_69 = Eigen::VectorXd::Zero(Y_SIZE);
@@ -142,26 +113,31 @@ namespace NPnP
 
     Eigen::MatrixXd *DualVar::cone_barrier_hessian(const PnpProblemSolver &pnp)
     {
-
-        hessian_helper_mat
-            .block(NUM_CONSTRAINTS, NUM_CONSTRAINTS, A_ROWS - NUM_CONSTRAINTS,
-                   A_ROWS - NUM_CONSTRAINTS)
-            .noalias() = matrix_15_15_inv_vec * matrix_15_15_inv_vec.transpose();
-
-        auto cop = hessian_helper_mat.eval();
-
-        for (int i = 0; i < M_MATRIX_DIM; i++)
-            for (int j = 0; j < M_MATRIX_DIM; j++)
-                if (i != j)
-                    hessian_helper_mat
-                        .block(M_MATRIX_DIM + i * M_MATRIX_DIM,
-                               M_MATRIX_DIM + j * M_MATRIX_DIM, M_MATRIX_DIM, M_MATRIX_DIM)
-                        .transposeInPlace();
-
-        hessian_multiplication_mat.noalias() =
-            pnp.A_cols.transpose() * hessian_helper_mat;
-        hessian_mat.noalias() = hessian_multiplication_mat * pnp.A_cols;
-
+        // Row (NUM_CONSTRAINTS + M_MATRIX_DIM * j + i) of A describes element (i, j) of the 15x15 matrix M(y).
+        // The Hessian of -log(det(M(y))) is H(a, b) = tr(M^-1 * dM/dy_a * M^-1 * dM/dy_b). Every element of M
+        // depends on one variable at most, so H is accumulated directly from pairs of elements.
+        hessian_mat.setZero();
+        for (int j1 = 0; j1 < M_MATRIX_DIM; j1++)
+            for (int i1 = 0; i1 < M_MATRIX_DIM; i1++)
+            {
+                SparseRowMatrix::InnerIterator it1(
+                    pnp.A_rows, NUM_CONSTRAINTS + M_MATRIX_DIM * j1 + i1);
+                if (!it1)
+                    continue;
+                double *hessian_col = hessian_mat.col(it1.col()).data();
+                for (int j2 = 0; j2 < M_MATRIX_DIM; j2++)
+                {
+                    const double scale = it1.value() * matrix_15_15_inv(i1, j2);
+                    for (int i2 = 0; i2 < M_MATRIX_DIM; i2++)
+                    {
+                        SparseRowMatrix::InnerIterator it2(
+                            pnp.A_rows, NUM_CONSTRAINTS + M_MATRIX_DIM * j2 + i2);
+                        if (it2)
+                            hessian_col[it2.col()] +=
+                                scale * it2.value() * matrix_15_15_inv(i2, j1);
+                    }
+                }
+            }
         return &hessian_mat;
     }
 

@@ -6,6 +6,7 @@ Contains a collection of depth processing algorithms:
 * Fast surface normals and 3D plane finding
 * 3D visual odometry
 * KinectFusion
+* Newton-PnP solver for the Perspective-n-Point problem (requires Eigen)
 
 Note that the KinectFusion algorithm was patented and its use may be restricted by following (but not limited to) list of patents:
 

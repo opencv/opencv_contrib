@@ -1,158 +1,116 @@
+// This file is part of OpenCV project.
+// It is subject to the license terms in the LICENSE file found in the top-level directory
+// of this distribution and at http://opencv.org/license.html
+
+#include "precomp.hpp"
+
 #ifdef HAVE_EIGEN
-#include "NewtonPnP.h"
-#include <iostream>
-#include <opencv2/calib3d.hpp>
-#include <opencv2/core/utils/logger.hpp>
-
-// -----------------------------------------
-// Find camera pose from rotation matrix and translation vector
-// -----------------------------------------
-bool NewtonPnP::calculate_camera_pose(const Eigen::Matrix3d &rmat,
-                                      const Eigen::Vector3d &tvec,
-                                      Point3d &camera_pose)
-{
-    auto pos = -(rmat.transpose()) * tvec;
-
-    if (isnan(pos[0]))
-    {
-        return false;
-    }
-    camera_pose = Point3d(pos[0], pos[1], pos[2]);
-    return true;
-}
-
-// -----------------------------------------
-// Optimal PnP Solver
-// -----------------------------------------
-void NewtonPnP::optimal_pnp_solver(
-    const std::vector<Eigen::Vector3d> &points,
-    const std::vector<Eigen::Vector3d> &lines,
-    const std::vector<double> &weights, const std::vector<int> &indices,
-    Eigen::Matrix3d &rmat, Eigen::Vector3d &tvec)
-{
-    // pnp fucntion call and output
-    auto pnp_input = PnpInput::init(points, lines, weights, indices);
-    auto pnp_objective = PnpObjective::init(pnp_input);
-    auto pnp_res =
-        this->pnp->solve_pnp(pnp_objective, this->barrier_method_settings);
-    rmat = pnp_res.rotation_matrix().transpose();
-    tvec = pnp_res.translation_vector();
-}
-
-// -----------------------------------------
-// Reproject points
-// -----------------------------------------
-void NewtonPnP::reproject_points(const vector<Point3d> &obj_points,
-                                 const Eigen::Matrix3d &rmat,
-                                 const Eigen::Vector3d &tvec,
-                                 vector<Point2d> &image_points)
-{
-    auto R = rmat;
-    auto t = tvec;
-
-    uint nPoints = obj_points.size();
-
-    image_points.reserve(nPoints);
-    for (uint i = 0; i < nPoints; i++)
-    {
-        const cv::Point3d &p3d = obj_points[i];
-        double Xc = R.coeff(0, 0) * p3d.x + R.coeff(0, 1) * p3d.y +
-                    R.coeff(0, 2) * p3d.z + t.coeff(0);
-        double Yc = R.coeff(1, 0) * p3d.x + R.coeff(1, 1) * p3d.y +
-                    R.coeff(1, 2) * p3d.z + t.coeff(1);
-        double Zc = R.coeff(2, 0) * p3d.x + R.coeff(2, 1) * p3d.y +
-                    R.coeff(2, 2) * p3d.z + t.coeff(2);
-        double invZc = 1 / Zc;
-
-        double ue = uc + fu * Xc * invZc;
-        double ve = vc + fv * Yc * invZc;
-        image_points.emplace_back(ue, ve);
-    }
-}
-
-// -----------------------------------------
-// PnP caller:
-// -----------------------------------------
-bool NewtonPnP::newton_pnp(const vector<Point2d> &scene,
-                           const vector<Point3d> &obj,
-                           FramePose &frame_pose)
-{
-    // Prepare inliers
-    // -----------------------------------------
-    vector<Point2d> inliers_scene;
-    vector<Point3d> inliers_obj;
-
-    for (uint i = 0; i < scene.size(); i++)
-    {
-
-        inliers_scene.push_back(scene[i]);
-        inliers_obj.push_back(obj[i]);
-    }
-
-    uint nPnts = inliers_scene.size();
-
-    std::vector<double> weights(nPnts, 1);
-    std::vector<int> indexes(nPnts);
-
-    //--- fill indexes with 0,1,...,nPnts-1
-    std::iota(begin(indexes), end(indexes), 0);
-    // -----------------------------------------
-
-    // Convert matched pixels to lines
-    // -----------------------------------------
-    std::vector<cv::Point3d> lines_double;
-    lines_double.reserve(nPnts);
-
-    for (uint i = 0; i < nPnts; i++)
-    {
-        // 2D point from the scene (from keypoint)
-        const cv::Point2f &point2d = inliers_scene[i];
-        cv::Mat pt = (cv::Mat_<float>(3, 1) << point2d.x, point2d.y, 1); //
-        cv::Mat templine = this->invK * pt;
-        templine = templine / norm(templine);
-        cv::Point3f v(templine);
-        lines_double.push_back(v);
-    }
-    // -----------------------------------------
-
-    // convert to Eigen:
-    // -----------------------------------------
-    std::vector<Eigen::Vector3d> points_vector;
-    std::vector<Eigen::Vector3d> lines_vector;
-    points_vector.reserve(nPnts);
-    lines_vector.reserve(nPnts);
-    //
-    for (uint i = 0; i < nPnts; i++)
-    {
-        lines_vector.emplace_back(lines_double[i].x, lines_double[i].y,
-                                  lines_double[i].z);
-        points_vector.emplace_back(inliers_obj[i].x, inliers_obj[i].y,
-                                   inliers_obj[i].z);
-    } //
-    // -----------------------------------------
-
-    // Solver
-    // -----------------------------------------
-    Eigen::Matrix3d rmat;
-    Eigen::Vector3d tvec;
-    this->optimal_pnp_solver(points_vector, lines_vector, weights, indexes, rmat, tvec);
-
-    frame_pose.set_values(rmat, tvec);
-    if (!calculate_camera_pose(frame_pose.rmat, frame_pose.tvec, frame_pose.cam_pose))
-    {
-        std::cout << "BAD POSE" << std::endl;
-        return false;
-    } //
-
-    vector<Point2d> scene_reproject;
-
-    cv::Mat cv_R, cv_t;
-    frame_pose.R.convertTo(cv_R, CV_64F);
-    frame_pose.t.convertTo(cv_t, CV_64F);
-    projectPoints(obj, cv_R, cv_t, this->camera_matrix, cv::Mat(), scene_reproject);
-
-    CV_LOG_INFO(NULL, "using Newton PnP");
-
-    return true;
-}
+#include "NPnP/BarrierMethodSettings.h"
+#include "NPnP/NPnpInput.h"
+#include "NPnP/NPnpObjective.h"
+#include "NPnP/NPnpProblemSolver.h"
 #endif
+
+namespace cv
+{
+namespace rgbd
+{
+
+#ifdef HAVE_EIGEN
+
+// Object-space error does not see the sign of the depth. For a planar object the pose mirrored through the
+// camera center is also a rigid motion and has the same error, so the solver may return either of the two.
+// Points are relative to their centroid, so tvec is the position of the centroid.
+static void mirrorPlanarPose(const std::vector<Eigen::Vector3d>& points, Eigen::Matrix3d& R, Eigen::Vector3d& t)
+{
+    Eigen::Matrix3d cov = Eigen::Matrix3d::Zero();
+    for (const Eigen::Vector3d& p : points)
+        cov += p * p.transpose();
+    Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> eig(cov);
+    if (eig.eigenvalues()[0] > 1e-9 * eig.eigenvalues()[2])
+        return;
+    const Eigen::Vector3d n = eig.eigenvectors().col(0);
+    R = (R * (2.0 * n * n.transpose() - Eigen::Matrix3d::Identity())).eval();
+    t = -t;
+}
+
+static bool allPointsInFront(const std::vector<Eigen::Vector3d>& points, const Eigen::Matrix3d& R,
+                             const Eigen::Vector3d& t)
+{
+    for (const Eigen::Vector3d& p : points)
+    {
+        if (!(R.row(2).dot(p) + t.z() > 0))
+            return false;
+    }
+    return true;
+}
+
+bool solvePnPNewton(InputArray _objectPoints, InputArray _imagePoints, InputArray _cameraMatrix,
+                    InputArray _distCoeffs, OutputArray _rvec, OutputArray _tvec)
+{
+    CV_INSTRUMENT_REGION();
+
+    Mat opoints = _objectPoints.getMat(), ipoints = _imagePoints.getMat();
+    const int npoints = std::max(opoints.checkVector(3, CV_32F), opoints.checkVector(3, CV_64F));
+    CV_CheckGE(npoints, 4, "At least 4 object points of type CV_32F or CV_64F are required");
+    CV_CheckEQ(npoints, std::max(ipoints.checkVector(2, CV_32F), ipoints.checkVector(2, CV_64F)),
+               "The number of image points must match the number of object points");
+
+    std::vector<Point3d> object;
+    std::vector<Point2d> image, normalized;
+    opoints.reshape(3, npoints).convertTo(object, CV_64F);
+    ipoints.reshape(2, npoints).convertTo(image, CV_64F);
+    undistortPoints(image, normalized, _cameraMatrix, _distCoeffs);
+
+    Eigen::Vector3d centroid = Eigen::Vector3d::Zero();
+    for (const Point3d& p : object)
+        centroid += Eigen::Vector3d(p.x, p.y, p.z);
+    centroid /= npoints;
+
+    std::vector<Eigen::Vector3d> points, lines;
+    std::vector<int> indices;
+    points.reserve(npoints);
+    lines.reserve(npoints);
+    indices.reserve(npoints);
+    for (int i = 0; i < npoints; i++)
+    {
+        points.push_back(Eigen::Vector3d(object[i].x, object[i].y, object[i].z) - centroid);
+        lines.push_back(Eigen::Vector3d(normalized[i].x, normalized[i].y, 1.0).normalized());
+        indices.push_back(i);
+    }
+
+    const std::vector<double> weights(npoints, 1.0);
+    auto objective = NPnP::PnpObjective::init(NPnP::PnpInput::init(points, lines, weights, indices));
+    auto settings = NPnP::BarrierMethodSettings::init(1E-14, 20, 1000, 50);
+    NPnP::PnpResult result = NPnP::PnpProblemSolver::init()->solve_pnp(objective, settings);
+
+    Eigen::Matrix3d R = result.rotation_matrix().transpose();
+    Eigen::Vector3d t = result.translation_vector();
+    if (!R.allFinite() || !t.allFinite())
+        return false;
+    if (t.z() < 0)
+        mirrorPlanarPose(points, R, t);
+    if (!allPointsInFront(points, R, t))
+        return false;
+    t -= R * centroid;
+
+    Matx33d rmat;
+    for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++)
+            rmat(i, j) = R(i, j);
+    Rodrigues(rmat, _rvec);
+    Mat(Vec3d(t.x(), t.y(), t.z())).copyTo(_tvec);
+    return true;
+}
+
+#else
+
+bool solvePnPNewton(InputArray, InputArray, InputArray, InputArray, OutputArray, OutputArray)
+{
+    CV_Error(Error::StsNotImplemented, "solvePnPNewton requires OpenCV built with Eigen");
+}
+
+#endif
+
+} // namespace rgbd
+} // namespace cv
