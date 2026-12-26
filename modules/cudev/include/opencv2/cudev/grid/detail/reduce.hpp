@@ -389,10 +389,10 @@ namespace grid_reduce_detail
     // glob_reduce
 
     template <class Reductor, int BLOCK_SIZE, int PATCH_X, int PATCH_Y, class SrcPtr, typename ResType, class MaskPtr>
-    __global__ void reduce(const SrcPtr src, ResType* result, const MaskPtr mask, const int rows, const int cols)
+    __global__ void reduce(const SrcPtr src, ResType* result, const MaskPtr mask, const int rows, const int cols, const int grid_y0)
     {
         const int x0 = blockIdx.x * blockDim.x * PATCH_X + threadIdx.x;
-        const int y0 = blockIdx.y * blockDim.y * PATCH_Y + threadIdx.y;
+        const int y0 = (grid_y0 + blockIdx.y) * blockDim.y * PATCH_Y + threadIdx.y;
 
         Reductor reductor;
 
@@ -418,7 +418,9 @@ namespace grid_reduce_detail
         const dim3 block(Policy::block_size_x, Policy::block_size_y);
         const dim3 grid(divUp(cols, block.x * Policy::patch_size_x), divUp(rows, block.y * Policy::patch_size_y));
 
-        reduce<Reductor, Policy::block_size_x * Policy::block_size_y, Policy::patch_size_x, Policy::patch_size_y><<<grid, block, 0, stream>>>(src, result, mask, rows, cols);
+        launchChunks(grid, [&](const dim3& chunk, int grid_y0) {
+            reduce<Reductor, Policy::block_size_x * Policy::block_size_y, Policy::patch_size_x, Policy::patch_size_y><<<chunk, block, 0, stream>>>(src, result, mask, rows, cols, grid_y0);
+        });
         CV_CUDEV_SAFE_CALL( cudaGetLastError() );
 
         if (stream == 0)

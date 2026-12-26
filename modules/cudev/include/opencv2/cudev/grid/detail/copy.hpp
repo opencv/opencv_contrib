@@ -57,10 +57,10 @@ namespace cv { namespace cudev {
 namespace grid_copy_detail
 {
     template <class SrcPtr, typename DstType, class MaskPtr>
-    __global__ void copy(const SrcPtr src, GlobPtr<DstType> dst, const MaskPtr mask, const int rows, const int cols)
+    __global__ void copy(const SrcPtr src, GlobPtr<DstType> dst, const MaskPtr mask, const int rows, const int cols, const int grid_y0)
     {
         const int x = blockIdx.x * blockDim.x + threadIdx.x;
-        const int y = blockIdx.y * blockDim.y + threadIdx.y;
+        const int y = (grid_y0 + blockIdx.y) * blockDim.y + threadIdx.y;
 
         if (x >= cols || y >= rows || !mask(y, x))
             return;
@@ -74,7 +74,9 @@ namespace grid_copy_detail
         const dim3 block(Policy::block_size_x, Policy::block_size_y);
         const dim3 grid(divUp(cols, block.x), divUp(rows, block.y));
 
-        copy<<<grid, block, 0, stream>>>(src, dst, mask, rows, cols);
+        launchChunks(grid, [&](const dim3& chunk, int grid_y0) {
+            copy<<<chunk, block, 0, stream>>>(src, dst, mask, rows, cols, grid_y0);
+        });
         CV_CUDEV_SAFE_CALL( cudaGetLastError() );
 
         if (stream == 0)
@@ -102,10 +104,10 @@ namespace grid_copy_detail
     };
 
     template <class SrcPtrTuple, class DstPtrTuple, class MaskPtr>
-    __global__ void copy_tuple(const SrcPtrTuple src, DstPtrTuple dst, const MaskPtr mask, const int rows, const int cols)
+    __global__ void copy_tuple(const SrcPtrTuple src, DstPtrTuple dst, const MaskPtr mask, const int rows, const int cols, const int grid_y0)
     {
         const int x = blockIdx.x * blockDim.x + threadIdx.x;
-        const int y = blockIdx.y * blockDim.y + threadIdx.y;
+        const int y = (grid_y0 + blockIdx.y) * blockDim.y + threadIdx.y;
 
         if (x >= cols || y >= rows || !mask(y, x))
             return;
@@ -119,7 +121,9 @@ namespace grid_copy_detail
         const dim3 block(Policy::block_size_x, Policy::block_size_y);
         const dim3 grid(divUp(cols, block.x), divUp(rows, block.y));
 
-        copy_tuple<<<grid, block, 0, stream>>>(src, dst, mask, rows, cols);
+        launchChunks(grid, [&](const dim3& chunk, int grid_y0) {
+            copy_tuple<<<chunk, block, 0, stream>>>(src, dst, mask, rows, cols, grid_y0);
+        });
         CV_CUDEV_SAFE_CALL( cudaGetLastError() );
 
         if (stream == 0)

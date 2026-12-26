@@ -60,12 +60,12 @@ namespace grid_split_merge_detail
     // merge
 
     template <class Src1Ptr, class Src2Ptr, typename DstType, class MaskPtr>
-    __global__ void mergeC2(const Src1Ptr src1, const Src2Ptr src2, GlobPtr<DstType> dst, const MaskPtr mask, const int rows, const int cols)
+    __global__ void mergeC2(const Src1Ptr src1, const Src2Ptr src2, GlobPtr<DstType> dst, const MaskPtr mask, const int rows, const int cols, const int grid_y0)
     {
         typedef typename VecTraits<DstType>::elem_type dst_elem_type;
 
         const int x = blockIdx.x * blockDim.x + threadIdx.x;
-        const int y = blockIdx.y * blockDim.y + threadIdx.y;
+        const int y = (grid_y0 + blockIdx.y) * blockDim.y + threadIdx.y;
 
         if (x >= cols || y >= rows || !mask(y, x))
             return;
@@ -82,7 +82,9 @@ namespace grid_split_merge_detail
         const dim3 block(Policy::block_size_x, Policy::block_size_y);
         const dim3 grid(divUp(cols, block.x), divUp(rows, block.y));
 
-        mergeC2<<<grid, block, 0, stream>>>(src1, src2, dst, mask, rows, cols);
+        launchChunks(grid, [&](const dim3& chunk, int grid_y0) {
+            mergeC2<<<chunk, block, 0, stream>>>(src1, src2, dst, mask, rows, cols, grid_y0);
+        });
         CV_CUDEV_SAFE_CALL( cudaGetLastError() );
 
         if (stream == 0)
@@ -90,12 +92,12 @@ namespace grid_split_merge_detail
     }
 
     template <class Src1Ptr, class Src2Ptr, class Src3Ptr, typename DstType, class MaskPtr>
-    __global__ void mergeC3(const Src1Ptr src1, const Src2Ptr src2, const Src3Ptr src3, GlobPtr<DstType> dst, const MaskPtr mask, const int rows, const int cols)
+    __global__ void mergeC3(const Src1Ptr src1, const Src2Ptr src2, const Src3Ptr src3, GlobPtr<DstType> dst, const MaskPtr mask, const int rows, const int cols, const int grid_y0)
     {
         typedef typename VecTraits<DstType>::elem_type dst_elem_type;
 
         const int x = blockIdx.x * blockDim.x + threadIdx.x;
-        const int y = blockIdx.y * blockDim.y + threadIdx.y;
+        const int y = (grid_y0 + blockIdx.y) * blockDim.y + threadIdx.y;
 
         if (x >= cols || y >= rows || !mask(y, x))
             return;
@@ -113,7 +115,9 @@ namespace grid_split_merge_detail
         const dim3 block(Policy::block_size_x, Policy::block_size_y);
         const dim3 grid(divUp(cols, block.x), divUp(rows, block.y));
 
-        mergeC3<<<grid, block, 0, stream>>>(src1, src2, src3, dst, mask, rows, cols);
+        launchChunks(grid, [&](const dim3& chunk, int grid_y0) {
+            mergeC3<<<chunk, block, 0, stream>>>(src1, src2, src3, dst, mask, rows, cols, grid_y0);
+        });
         CV_CUDEV_SAFE_CALL( cudaGetLastError() );
 
         if (stream == 0)
@@ -121,12 +125,12 @@ namespace grid_split_merge_detail
     }
 
     template <class Src1Ptr, class Src2Ptr, class Src3Ptr, class Src4Ptr, typename DstType, class MaskPtr>
-    __global__ void mergeC4(const Src1Ptr src1, const Src2Ptr src2, const Src3Ptr src3, const Src4Ptr src4, GlobPtr<DstType> dst, const MaskPtr mask, const int rows, const int cols)
+    __global__ void mergeC4(const Src1Ptr src1, const Src2Ptr src2, const Src3Ptr src3, const Src4Ptr src4, GlobPtr<DstType> dst, const MaskPtr mask, const int rows, const int cols, const int grid_y0)
     {
         typedef typename VecTraits<DstType>::elem_type dst_elem_type;
 
         const int x = blockIdx.x * blockDim.x + threadIdx.x;
-        const int y = blockIdx.y * blockDim.y + threadIdx.y;
+        const int y = (grid_y0 + blockIdx.y) * blockDim.y + threadIdx.y;
 
         if (x >= cols || y >= rows || !mask(y, x))
             return;
@@ -145,7 +149,9 @@ namespace grid_split_merge_detail
         const dim3 block(Policy::block_size_x, Policy::block_size_y);
         const dim3 grid(divUp(cols, block.x), divUp(rows, block.y));
 
-        mergeC4<<<grid, block, 0, stream>>>(src1, src2, src3, src4, dst, mask, rows, cols);
+        launchChunks(grid, [&](const dim3& chunk, int grid_y0) {
+            mergeC4<<<chunk, block, 0, stream>>>(src1, src2, src3, src4, dst, mask, rows, cols, grid_y0);
+        });
         CV_CUDEV_SAFE_CALL( cudaGetLastError() );
 
         if (stream == 0)
@@ -203,12 +209,12 @@ namespace grid_split_merge_detail
     // split
 
     template <class SrcPtr, typename DstType, class MaskPtr>
-    __global__ void split(const SrcPtr src, GlobPtr<DstType> dst1, GlobPtr<DstType> dst2, const MaskPtr mask, const int rows, const int cols)
+    __global__ void split(const SrcPtr src, GlobPtr<DstType> dst1, GlobPtr<DstType> dst2, const MaskPtr mask, const int rows, const int cols, const int grid_y0)
     {
         typedef typename PtrTraits<SrcPtr>::value_type src_type;
 
         const int x = blockIdx.x * blockDim.x + threadIdx.x;
-        const int y = blockIdx.y * blockDim.y + threadIdx.y;
+        const int y = (grid_y0 + blockIdx.y) * blockDim.y + threadIdx.y;
 
         if (x >= cols || y >= rows || !mask(y, x))
             return;
@@ -225,7 +231,9 @@ namespace grid_split_merge_detail
         const dim3 block(Policy::block_size_x, Policy::block_size_y);
         const dim3 grid(divUp(cols, block.x), divUp(rows, block.y));
 
-        split<<<grid, block, 0, stream>>>(src, dst1, dst2, mask, rows, cols);
+        launchChunks(grid, [&](const dim3& chunk, int grid_y0) {
+            split<<<chunk, block, 0, stream>>>(src, dst1, dst2, mask, rows, cols, grid_y0);
+        });
         CV_CUDEV_SAFE_CALL( cudaGetLastError() );
 
         if (stream == 0)
@@ -233,12 +241,12 @@ namespace grid_split_merge_detail
     }
 
     template <class SrcPtr, typename DstType, class MaskPtr>
-    __global__ void split(const SrcPtr src, GlobPtr<DstType> dst1, GlobPtr<DstType> dst2, GlobPtr<DstType> dst3, const MaskPtr mask, const int rows, const int cols)
+    __global__ void split(const SrcPtr src, GlobPtr<DstType> dst1, GlobPtr<DstType> dst2, GlobPtr<DstType> dst3, const MaskPtr mask, const int rows, const int cols, const int grid_y0)
     {
         typedef typename PtrTraits<SrcPtr>::value_type src_type;
 
         const int x = blockIdx.x * blockDim.x + threadIdx.x;
-        const int y = blockIdx.y * blockDim.y + threadIdx.y;
+        const int y = (grid_y0 + blockIdx.y) * blockDim.y + threadIdx.y;
 
         if (x >= cols || y >= rows || !mask(y, x))
             return;
@@ -256,7 +264,9 @@ namespace grid_split_merge_detail
         const dim3 block(Policy::block_size_x, Policy::block_size_y);
         const dim3 grid(divUp(cols, block.x), divUp(rows, block.y));
 
-        split<<<grid, block, 0, stream>>>(src, dst1, dst2, dst3, mask, rows, cols);
+        launchChunks(grid, [&](const dim3& chunk, int grid_y0) {
+            split<<<chunk, block, 0, stream>>>(src, dst1, dst2, dst3, mask, rows, cols, grid_y0);
+        });
         CV_CUDEV_SAFE_CALL( cudaGetLastError() );
 
         if (stream == 0)
@@ -264,12 +274,12 @@ namespace grid_split_merge_detail
     }
 
     template <class SrcPtr, typename DstType, class MaskPtr>
-    __global__ void split(const SrcPtr src, GlobPtr<DstType> dst1, GlobPtr<DstType> dst2, GlobPtr<DstType> dst3, GlobPtr<DstType> dst4, const MaskPtr mask, const int rows, const int cols)
+    __global__ void split(const SrcPtr src, GlobPtr<DstType> dst1, GlobPtr<DstType> dst2, GlobPtr<DstType> dst3, GlobPtr<DstType> dst4, const MaskPtr mask, const int rows, const int cols, const int grid_y0)
     {
         typedef typename PtrTraits<SrcPtr>::value_type src_type;
 
         const int x = blockIdx.x * blockDim.x + threadIdx.x;
-        const int y = blockIdx.y * blockDim.y + threadIdx.y;
+        const int y = (grid_y0 + blockIdx.y) * blockDim.y + threadIdx.y;
 
         if (x >= cols || y >= rows || !mask(y, x))
             return;
@@ -288,7 +298,9 @@ namespace grid_split_merge_detail
         const dim3 block(Policy::block_size_x, Policy::block_size_y);
         const dim3 grid(divUp(cols, block.x), divUp(rows, block.y));
 
-        split<<<grid, block, 0, stream>>>(src, dst1, dst2, dst3, dst4, mask, rows, cols);
+        launchChunks(grid, [&](const dim3& chunk, int grid_y0) {
+            split<<<chunk, block, 0, stream>>>(src, dst1, dst2, dst3, dst4, mask, rows, cols, grid_y0);
+        });
         CV_CUDEV_SAFE_CALL( cudaGetLastError() );
 
         if (stream == 0)

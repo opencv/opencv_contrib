@@ -148,3 +148,45 @@ TYPED_TEST(CvFp16Test, GpuMat)
 {
     CvFp16Test<TypeParam>::test_gpumat();
 }
+
+// Taller than one launch can hold: 65535 blocks of 8 rows
+
+TEST(TallImage, Convert)
+{
+    const Size size(4, 65536 * 8);
+    const Mat src = randomMat(size, CV_8UC1);
+
+    GpuMat d_src, dst;
+    createContinuous(size, CV_8UC1, d_src); // with padded rows it would take 268 MB
+    createContinuous(size, CV_32FC1, dst);
+    d_src.upload(src);
+    d_src.convertTo(dst, CV_32F);
+
+    Mat dst_gold;
+    src.convertTo(dst_gold, CV_32F);
+    ASSERT_MAT_NEAR(dst_gold, dst, 0.0);
+}
+
+TEST(TallImage, Copy)
+{
+    const Mat src = randomMat(Size(1, 65536 * 8), CV_8UC1);
+    const GpuMat_<uchar> d_src(src);
+
+    GpuMat_<uchar> dst;
+    gridCopy(d_src, dst);
+    ASSERT_MAT_NEAR(src, dst, 0.0);
+}
+
+TEST(TallImage, TransformSimple)
+{
+    const Mat src = randomMat(Size(1, 65536 * 8), CV_8UC1);
+    const Mat mask(src.size(), CV_8UC1, Scalar::all(1));
+    const GpuMat_<uchar> d_src(src), d_mask(mask);
+
+    GpuMat_<float> dst;
+    gridTransformUnary(d_src, dst, saturate_cast_func<uchar, float>(), d_mask);
+
+    Mat dst_gold;
+    src.convertTo(dst_gold, CV_32F);
+    ASSERT_MAT_NEAR(dst_gold, dst, 0.0);
+}

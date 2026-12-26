@@ -56,7 +56,7 @@ namespace cv { namespace cudev {
 namespace transpose_detail
 {
     template <int TILE_DIM, int BLOCK_DIM_Y, class SrcPtr, typename DstType>
-    __global__ void transpose(const SrcPtr src, GlobPtr<DstType> dst, const int rows, const int cols)
+    __global__ void transpose(const SrcPtr src, GlobPtr<DstType> dst, const int rows, const int cols, const int grid_y0)
     {
         typedef typename PtrTraits<SrcPtr>::value_type src_type;
 
@@ -76,6 +76,8 @@ namespace transpose_detail
             blockIdx_y = bid % gridDim.y;
             blockIdx_x = ((bid / gridDim.y) + blockIdx_y) % gridDim.x;
         }
+
+        blockIdx_y += grid_y0;
 
         int xIndex = blockIdx_x * TILE_DIM + threadIdx.x;
         int yIndex = blockIdx_y * TILE_DIM + threadIdx.y;
@@ -112,9 +114,11 @@ namespace transpose_detail
     __host__ void transpose(const SrcPtr& src, const GlobPtr<DstType>& dst, int rows, int cols, cudaStream_t stream)
     {
         const dim3 block(Policy::tile_dim, Policy::block_dim_y);
-        const dim3 grid(divUp(cols, block.x), divUp(rows, block.y));
+        const dim3 grid(divUp(cols, Policy::tile_dim), divUp(rows, Policy::tile_dim));
 
-        transpose<Policy::tile_dim, Policy::block_dim_y><<<grid, block, 0, stream>>>(src, dst, rows, cols);
+        launchChunks(grid, [&](const dim3& chunk, int grid_y0) {
+            transpose<Policy::tile_dim, Policy::block_dim_y><<<chunk, block, 0, stream>>>(src, dst, rows, cols, grid_y0);
+        });
         CV_CUDEV_SAFE_CALL( cudaGetLastError() );
 
         if (stream == 0)

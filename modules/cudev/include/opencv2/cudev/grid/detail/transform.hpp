@@ -156,10 +156,10 @@ namespace grid_transform_detail
     // transformSimple
 
     template <class SrcPtr, typename DstType, class UnOp, class MaskPtr>
-    __global__ void transformSimple(const SrcPtr src, GlobPtr<DstType> dst, const UnOp op, const MaskPtr mask, const int rows, const int cols)
+    __global__ void transformSimple(const SrcPtr src, GlobPtr<DstType> dst, const UnOp op, const MaskPtr mask, const int rows, const int cols, const int grid_y0)
     {
         const int x = blockIdx.x * blockDim.x + threadIdx.x;
-        const int y = blockIdx.y * blockDim.y + threadIdx.y;
+        const int y = (grid_y0 + blockIdx.y) * blockDim.y + threadIdx.y;
 
         if (x >= cols || y >= rows || !mask(y, x))
             return;
@@ -168,10 +168,10 @@ namespace grid_transform_detail
     }
 
     template <class SrcPtr1, class SrcPtr2, typename DstType, class BinOp, class MaskPtr>
-    __global__ void transformSimple(const SrcPtr1 src1, const SrcPtr2 src2, GlobPtr<DstType> dst, const BinOp op, const MaskPtr mask, const int rows, const int cols)
+    __global__ void transformSimple(const SrcPtr1 src1, const SrcPtr2 src2, GlobPtr<DstType> dst, const BinOp op, const MaskPtr mask, const int rows, const int cols, const int grid_y0)
     {
         const int x = blockIdx.x * blockDim.x + threadIdx.x;
-        const int y = blockIdx.y * blockDim.y + threadIdx.y;
+        const int y = (grid_y0 + blockIdx.y) * blockDim.y + threadIdx.y;
 
         if (x >= cols || y >= rows || !mask(y, x))
             return;
@@ -184,10 +184,10 @@ namespace grid_transform_detail
     // the previous implementation with touple causes cuda namespace clash. See https://github.com/opencv/opencv_contrib/issues/3690
     template <class SrcPtr1, class SrcPtr2, typename DstType1, typename DstType2, class BinOp1, class BinOp2, class MaskPtr>
     __global__ void transformSimple(const SrcPtr1 src1, const SrcPtr2 src2, GlobPtr<DstType1> dst1, GlobPtr<DstType2> dst2,
-                                    const BinOp1 op1, const BinOp2 op2, const MaskPtr mask, const int rows, const int cols)
+                                    const BinOp1 op1, const BinOp2 op2, const MaskPtr mask, const int rows, const int cols, const int grid_y0)
     {
         const int x = blockIdx.x * blockDim.x + threadIdx.x;
-        const int y = blockIdx.y * blockDim.y + threadIdx.y;
+        const int y = (grid_y0 + blockIdx.y) * blockDim.y + threadIdx.y;
 
         if (x >= cols || y >= rows || !mask(y, x))
             return;
@@ -199,13 +199,13 @@ namespace grid_transform_detail
     // transformSmart
 
     template <int SHIFT, typename SrcType, typename DstType, class UnOp, class MaskPtr>
-    __global__ void transformSmart(const GlobPtr<SrcType> src_, GlobPtr<DstType> dst_, const UnOp op, const MaskPtr mask, const int rows, const int cols)
+    __global__ void transformSmart(const GlobPtr<SrcType> src_, GlobPtr<DstType> dst_, const UnOp op, const MaskPtr mask, const int rows, const int cols, const int grid_y0)
     {
         typedef typename MakeVec<SrcType, SHIFT>::type read_type;
         typedef typename MakeVec<DstType, SHIFT>::type write_type;
 
         const int x = blockIdx.x * blockDim.x + threadIdx.x;
-        const int y = blockIdx.y * blockDim.y + threadIdx.y;
+        const int y = (grid_y0 + blockIdx.y) * blockDim.y + threadIdx.y;
         const int x_shifted = x * SHIFT;
 
         if (y < rows)
@@ -231,14 +231,14 @@ namespace grid_transform_detail
     }
 
     template <int SHIFT, typename SrcType1, typename SrcType2, typename DstType, class BinOp, class MaskPtr>
-    __global__ void transformSmart(const GlobPtr<SrcType1> src1_, const GlobPtr<SrcType2> src2_, GlobPtr<DstType> dst_, const BinOp op, const MaskPtr mask, const int rows, const int cols)
+    __global__ void transformSmart(const GlobPtr<SrcType1> src1_, const GlobPtr<SrcType2> src2_, GlobPtr<DstType> dst_, const BinOp op, const MaskPtr mask, const int rows, const int cols, const int grid_y0)
     {
         typedef typename MakeVec<SrcType1, SHIFT>::type read_type1;
         typedef typename MakeVec<SrcType2, SHIFT>::type read_type2;
         typedef typename MakeVec<DstType, SHIFT>::type write_type;
 
         const int x = blockIdx.x * blockDim.x + threadIdx.x;
-        const int y = blockIdx.y * blockDim.y + threadIdx.y;
+        const int y = (grid_y0 + blockIdx.y) * blockDim.y + threadIdx.y;
         const int x_shifted = x * SHIFT;
 
         if (y < rows)
@@ -271,7 +271,7 @@ namespace grid_transform_detail
     template <int SHIFT, typename SrcType1, typename SrcType2, typename DstType1, typename DstType2, class BinOp1, class BinOp2, class MaskPtr>
     __global__ void transformSmart(const GlobPtr<SrcType1> src1_, const GlobPtr<SrcType2> src2_,
                                    GlobPtr<DstType1> dst1_, GlobPtr<DstType2> dst2_,
-                                   const BinOp1 op1, const BinOp2 op2, const MaskPtr mask, const int rows, const int cols)
+                                   const BinOp1 op1, const BinOp2 op2, const MaskPtr mask, const int rows, const int cols, const int grid_y0)
     {
         typedef typename MakeVec<SrcType1, SHIFT>::type read_type1;
         typedef typename MakeVec<SrcType2, SHIFT>::type read_type2;
@@ -279,7 +279,7 @@ namespace grid_transform_detail
         typedef typename MakeVec<DstType2, SHIFT>::type write_type2;
 
         const int x = blockIdx.x * blockDim.x + threadIdx.x;
-        const int y = blockIdx.y * blockDim.y + threadIdx.y;
+        const int y = (grid_y0 + blockIdx.y) * blockDim.y + threadIdx.y;
         const int x_shifted = x * SHIFT;
 
         if (y < rows)
@@ -323,7 +323,9 @@ namespace grid_transform_detail
             const dim3 block(Policy::block_size_x, Policy::block_size_y);
             const dim3 grid(divUp(cols, block.x), divUp(rows, block.y));
 
-            transformSimple<<<grid, block, 0, stream>>>(src, dst, op, mask, rows, cols);
+            launchChunks(grid, [&](const dim3& chunk, int grid_y0) {
+                transformSimple<<<chunk, block, 0, stream>>>(src, dst, op, mask, rows, cols, grid_y0);
+            });
             CV_CUDEV_SAFE_CALL( cudaGetLastError() );
 
             if (stream == 0)
@@ -336,7 +338,9 @@ namespace grid_transform_detail
             const dim3 block(Policy::block_size_x, Policy::block_size_y);
             const dim3 grid(divUp(cols, block.x), divUp(rows, block.y));
 
-            transformSimple<<<grid, block, 0, stream>>>(src1, src2, dst, op, mask, rows, cols);
+            launchChunks(grid, [&](const dim3& chunk, int grid_y0) {
+                transformSimple<<<chunk, block, 0, stream>>>(src1, src2, dst, op, mask, rows, cols, grid_y0);
+            });
             CV_CUDEV_SAFE_CALL( cudaGetLastError() );
 
             if (stream == 0)
@@ -350,7 +354,9 @@ namespace grid_transform_detail
             const dim3 block(Policy::block_size_x, Policy::block_size_y);
             const dim3 grid(divUp(cols, block.x), divUp(rows, block.y));
 
-            transformSimple<<<grid, block, 0, stream>>>(src1, src2, dst1, dst2, op1, op2, mask, rows, cols);
+            launchChunks(grid, [&](const dim3& chunk, int grid_y0) {
+                transformSimple<<<chunk, block, 0, stream>>>(src1, src2, dst1, dst2, op1, op2, mask, rows, cols, grid_y0);
+            });
             CV_CUDEV_SAFE_CALL( cudaGetLastError() );
 
             if (stream == 0)
@@ -385,7 +391,9 @@ namespace grid_transform_detail
             const dim3 block(Policy::block_size_x, Policy::block_size_y);
             const dim3 grid(divUp(cols, block.x * Policy::shift), divUp(rows, block.y));
 
-            transformSmart<Policy::shift><<<grid, block, 0, stream>>>(src, dst, op, mask, rows, cols);
+            launchChunks(grid, [&](const dim3& chunk, int grid_y0) {
+                transformSmart<Policy::shift><<<chunk, block, 0, stream>>>(src, dst, op, mask, rows, cols, grid_y0);
+            });
             CV_CUDEV_SAFE_CALL( cudaGetLastError() );
 
             if (stream == 0)
@@ -407,7 +415,9 @@ namespace grid_transform_detail
             const dim3 block(Policy::block_size_x, Policy::block_size_y);
             const dim3 grid(divUp(cols, block.x * Policy::shift), divUp(rows, block.y));
 
-            transformSmart<Policy::shift><<<grid, block, 0, stream>>>(src1, src2, dst, op, mask, rows, cols);
+            launchChunks(grid, [&](const dim3& chunk, int grid_y0) {
+                transformSmart<Policy::shift><<<chunk, block, 0, stream>>>(src1, src2, dst, op, mask, rows, cols, grid_y0);
+            });
             CV_CUDEV_SAFE_CALL( cudaGetLastError() );
 
             if (stream == 0)
@@ -433,7 +443,9 @@ namespace grid_transform_detail
             const dim3 block(Policy::block_size_x, Policy::block_size_y);
             const dim3 grid(divUp(cols, block.x * Policy::shift), divUp(rows, block.y));
 
-            transformSmart<Policy::shift><<<grid, block, 0, stream>>>(src1, src2, dst1, dst2, op1, op2, mask, rows, cols);
+            launchChunks(grid, [&](const dim3& chunk, int grid_y0) {
+                transformSmart<Policy::shift><<<chunk, block, 0, stream>>>(src1, src2, dst1, dst2, op1, op2, mask, rows, cols, grid_y0);
+            });
             CV_CUDEV_SAFE_CALL( cudaGetLastError() );
 
             if (stream == 0)
@@ -505,10 +517,10 @@ namespace grid_transform_detail
     };
 
     template <class SrcPtr, class DstPtrTuple, class OpTuple, class MaskPtr>
-    __global__ void transform_tuple(const SrcPtr src, DstPtrTuple dst, const OpTuple op, const MaskPtr mask, const int rows, const int cols)
+    __global__ void transform_tuple(const SrcPtr src, DstPtrTuple dst, const OpTuple op, const MaskPtr mask, const int rows, const int cols, const int grid_y0)
     {
         const int x = blockIdx.x * blockDim.x + threadIdx.x;
-        const int y = blockIdx.y * blockDim.y + threadIdx.y;
+        const int y = (grid_y0 + blockIdx.y) * blockDim.y + threadIdx.y;
 
         if (x >= cols || y >= rows || !mask(y, x))
             return;
@@ -524,7 +536,9 @@ namespace grid_transform_detail
         const dim3 block(Policy::block_size_x, Policy::block_size_y);
         const dim3 grid(divUp(cols, block.x), divUp(rows, block.y));
 
-        transform_tuple<<<grid, block, 0, stream>>>(src, dst, op, mask, rows, cols);
+        launchChunks(grid, [&](const dim3& chunk, int grid_y0) {
+            transform_tuple<<<chunk, block, 0, stream>>>(src, dst, op, mask, rows, cols, grid_y0);
+        });
         CV_CUDEV_SAFE_CALL( cudaGetLastError() );
 
         if (stream == 0)

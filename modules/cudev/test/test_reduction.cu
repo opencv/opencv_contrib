@@ -310,3 +310,13 @@ TEST(Histogram, GpuMat)
 
     EXPECT_MAT_NEAR(dst_gold, dst, 0.0);
 }
+
+// Taller than one launch can hold: 65535 blocks of 32 rows
+TEST(TallImage, Sum)
+{
+    const Mat src = randomMat(Size(1, 65536 * 32), CV_8UC1);
+    const GpuMat_<uchar> d_src(src);
+
+    const GpuMat_<int> dst = sum_(d_src);
+    ASSERT_EQ((int) cv::sum(src)[0], Mat(dst).at<int>(0));
+}
