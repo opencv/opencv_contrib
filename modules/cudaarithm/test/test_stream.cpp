@@ -44,6 +44,9 @@
 
 #ifdef HAVE_CUDA
 
+#include <chrono>
+#include <thread>
+
 #include <cuda_runtime.h>
 
 #include "opencv2/core/cuda.hpp"
@@ -169,6 +172,50 @@ CUDA_TEST_P(Async, HostMemAllocator)
 
     ASSERT_MAT_NEAR(dst_gold, h_dst, 0);
 }
+
+#if defined(HAVE_CUBLAS) && CUDART_VERSION >= 12000
+void sleepHalfSecond(int, void*)
+{
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+}
+
+CUDA_TEST_P(Async, Gemm)
+{
+    const cv::Mat m = randomMat(cv::Size(64, 64), CV_32FC1, -10.0, 10.0);
+    const cv::cuda::GpuMat d_m(m);
+    cv::cuda::gemm(d_m, d_m, 1.0, cv::noArray(), 0.0, d_dst); // allocates d_dst and the cuBLAS handle
+
+    cv::cuda::Stream stream;
+    stream.enqueueHostCallback(sleepHalfSecond, 0);
+    cv::cuda::gemm(d_m, d_m, 2.0, cv::noArray(), 0.0, d_dst, 0, stream);
+    EXPECT_FALSE(stream.queryIfComplete()) << "gemm waited for the stream";
+    stream.waitForCompletion();
+
+    cv::Mat dst_gold;
+    cv::gemm(m, m, 2.0, cv::noArray(), 0.0, dst_gold);
+    EXPECT_MAT_NEAR(dst_gold, d_dst, 1e-1);
+}
+
+CUDA_TEST_P(Async, GemmMultiStream)
+{
+    const int nStreams = 4;
+    cv::cuda::Stream streams[nStreams];
+    cv::Mat srcs[nStreams], golds[nStreams];
+    cv::cuda::GpuMat d_srcs[nStreams], d_dsts[nStreams];
+    for (int i = 0; i < nStreams; ++i)
+    {
+        srcs[i] = randomMat(cv::Size(64, 64), CV_32FC1, -5.0, 5.0);
+        d_srcs[i].upload(srcs[i]);
+        cv::cuda::gemm(d_srcs[i], d_srcs[i], 1.0 + i, cv::noArray(), 0.0, d_dsts[i], 0, streams[i]);
+    }
+    for (int i = 0; i < nStreams; ++i)
+    {
+        streams[i].waitForCompletion();
+        cv::gemm(srcs[i], srcs[i], 1.0 + i, cv::noArray(), 0.0, golds[i]);
+        EXPECT_MAT_NEAR(golds[i], d_dsts[i], 1e-1);
+    }
+}
+#endif
 
 INSTANTIATE_TEST_CASE_P(CUDA_Stream, Async, ALL_DEVICES);
 

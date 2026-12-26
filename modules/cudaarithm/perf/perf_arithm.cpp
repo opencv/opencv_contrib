@@ -98,47 +98,6 @@ PERF_TEST_P(Sz_Type_Flags, GEMM,
     }
 }
 
-PERF_TEST_P(Sz_Type, GEMM_Sizes,
-            Combine(Values(cv::Size(16, 16), cv::Size(64, 64), cv::Size(256, 256), cv::Size(1024, 1024)),
-                    Values(CV_32FC1, CV_64FC1)))
-{
-    const cv::Size size = GET_PARAM(0);
-    const int type = GET_PARAM(1);
-
-    cv::Mat src1(size, type);
-    declare.in(src1, WARMUP_RNG);
-
-    cv::Mat src2(size, type);
-    declare.in(src2, WARMUP_RNG);
-
-    cv::Mat src3(size, type);
-    declare.in(src3, WARMUP_RNG);
-
-    if (PERF_RUN_CUDA())
-    {
-        declare.time(5.0);
-
-        const cv::cuda::GpuMat d_src1(src1);
-        const cv::cuda::GpuMat d_src2(src2);
-        const cv::cuda::GpuMat d_src3(src3);
-        cv::cuda::GpuMat dst;
-
-        TEST_CYCLE() cv::cuda::gemm(d_src1, d_src2, 1.0, d_src3, 1.0, dst, 0);
-
-        SANITY_CHECK_NOTHING();
-    }
-    else
-    {
-        declare.time(50.0);
-
-        cv::Mat dst;
-
-        TEST_CYCLE() cv::gemm(src1, src2, 1.0, src3, 1.0, dst, 0);
-
-        SANITY_CHECK_NOTHING();
-    }
-}
-
 #endif
 
 //////////////////////////////////////////////////////////////////////
