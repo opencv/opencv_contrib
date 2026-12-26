@@ -617,6 +617,31 @@ INSTANTIATE_TEST_CASE_P(CUDA_Filters, Erode, testing::Combine(
     testing::Values(Iterations(1), Iterations(2), Iterations(3)),
     WHOLE_SUBMAT));
 
+PARAM_TEST_CASE(MorphNonRectMultiIter, cv::cuda::DeviceInfo, MatType)
+{
+};
+
+CUDA_TEST_P(MorphNonRectMultiIter, Accuracy)
+{
+    cv::cuda::setDevice(GET_PARAM(0).deviceID());
+
+    const cv::Mat src = randomMat(cv::Size(113, 113), GET_PARAM(1));
+    const cv::Mat kernel = cv::getStructuringElement(cv::MORPH_ELLIPSE, cv::Size(3, 3));
+
+    cv::Ptr<cv::cuda::Filter> erode = cv::cuda::createMorphologyFilter(cv::MORPH_ERODE, src.type(), kernel, cv::Point(-1, -1), 5);
+    cv::cuda::GpuMat dst;
+    erode->apply(loadMat(src), dst);
+
+    cv::Mat dst_gold;
+    cv::erode(src, dst_gold, kernel, cv::Point(-1, -1), 5);
+
+    EXPECT_MAT_NEAR(dst_gold, dst, 0.0);
+}
+
+INSTANTIATE_TEST_CASE_P(CUDA_Filters, MorphNonRectMultiIter, testing::Combine(
+    ALL_DEVICES,
+    testing::Values(MatType(CV_8UC1), MatType(CV_32FC1))));
+
 /////////////////////////////////////////////////////////////////////////////////////////////////
 // Dilate
 
