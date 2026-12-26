@@ -2361,7 +2361,7 @@ CUDA_TEST_P(Demosaicing, BayerBG2BGR)
     ASSERT_FALSE(img.empty()) << "Can't load input image";
 
     cv::Mat_<uchar> src;
-    mosaic(img, src, cv::Point(1, 1));
+    mosaic(img, src, cv::Point(0, 0));
 
     cv::cuda::GpuMat dst;
     cv::cuda::demosaicing(loadMat(src), dst, cv::COLOR_BayerBG2BGR);
@@ -2375,7 +2375,7 @@ CUDA_TEST_P(Demosaicing, BayerGB2BGR)
     ASSERT_FALSE(img.empty()) << "Can't load input image";
 
     cv::Mat_<uchar> src;
-    mosaic(img, src, cv::Point(0, 1));
+    mosaic(img, src, cv::Point(1, 0));
 
     cv::cuda::GpuMat dst;
     cv::cuda::demosaicing(loadMat(src), dst, cv::COLOR_BayerGB2BGR);
@@ -2389,7 +2389,7 @@ CUDA_TEST_P(Demosaicing, BayerRG2BGR)
     ASSERT_FALSE(img.empty()) << "Can't load input image";
 
     cv::Mat_<uchar> src;
-    mosaic(img, src, cv::Point(0, 0));
+    mosaic(img, src, cv::Point(1, 1));
 
     cv::cuda::GpuMat dst;
     cv::cuda::demosaicing(loadMat(src), dst, cv::COLOR_BayerRG2BGR);
@@ -2403,12 +2403,27 @@ CUDA_TEST_P(Demosaicing, BayerGR2BGR)
     ASSERT_FALSE(img.empty()) << "Can't load input image";
 
     cv::Mat_<uchar> src;
-    mosaic(img, src, cv::Point(1, 0));
+    mosaic(img, src, cv::Point(0, 1));
 
     cv::cuda::GpuMat dst;
     cv::cuda::demosaicing(loadMat(src), dst, cv::COLOR_BayerGR2BGR);
 
     EXPECT_MAT_SIMILAR(img, dst, 2e-2);
+}
+
+CUDA_TEST_P(Demosaicing, SameAsCvtColor)
+{
+    const int codes[] = { cv::COLOR_BayerBG2BGR, cv::COLOR_BayerGB2BGR, cv::COLOR_BayerRG2BGR, cv::COLOR_BayerGR2BGR,
+                          cv::COLOR_BayerBG2GRAY, cv::COLOR_BayerGB2GRAY, cv::COLOR_BayerRG2GRAY, cv::COLOR_BayerGR2GRAY };
+    const cv::cuda::GpuMat src = loadMat(randomMat(cv::Size(128, 128), CV_8UC1));
+
+    for (int i = 0; i < 8; ++i)
+    {
+        cv::cuda::GpuMat dst, dst_gold;
+        cv::cuda::demosaicing(src, dst, codes[i]);
+        cv::cuda::cvtColor(src, dst_gold, codes[i]);
+        EXPECT_MAT_NEAR(dst_gold, dst, 0);
+    }
 }
 
 CUDA_TEST_P(Demosaicing, BayerBG2BGR_MHT)
@@ -2417,7 +2432,7 @@ CUDA_TEST_P(Demosaicing, BayerBG2BGR_MHT)
     ASSERT_FALSE(img.empty()) << "Can't load input image";
 
     cv::Mat_<uchar> src;
-    mosaic(img, src, cv::Point(1, 1));
+    mosaic(img, src, cv::Point(0, 0));
 
     cv::cuda::GpuMat dst;
     cv::cuda::demosaicing(loadMat(src, useRoi), dst, cv::cuda::COLOR_BayerBG2BGR_MHT);
@@ -2431,7 +2446,7 @@ CUDA_TEST_P(Demosaicing, BayerGB2BGR_MHT)
     ASSERT_FALSE(img.empty()) << "Can't load input image";
 
     cv::Mat_<uchar> src;
-    mosaic(img, src, cv::Point(0, 1));
+    mosaic(img, src, cv::Point(1, 0));
 
     cv::cuda::GpuMat dst;
     cv::cuda::demosaicing(loadMat(src, useRoi), dst, cv::cuda::COLOR_BayerGB2BGR_MHT);
@@ -2445,7 +2460,7 @@ CUDA_TEST_P(Demosaicing, BayerRG2BGR_MHT)
     ASSERT_FALSE(img.empty()) << "Can't load input image";
 
     cv::Mat_<uchar> src;
-    mosaic(img, src, cv::Point(0, 0));
+    mosaic(img, src, cv::Point(1, 1));
 
     cv::cuda::GpuMat dst;
     cv::cuda::demosaicing(loadMat(src, useRoi), dst, cv::cuda::COLOR_BayerRG2BGR_MHT);
@@ -2459,11 +2474,25 @@ CUDA_TEST_P(Demosaicing, BayerGR2BGR_MHT)
     ASSERT_FALSE(img.empty()) << "Can't load input image";
 
     cv::Mat_<uchar> src;
-    mosaic(img, src, cv::Point(1, 0));
+    mosaic(img, src, cv::Point(0, 1));
 
     cv::cuda::GpuMat dst;
     cv::cuda::demosaicing(loadMat(src, useRoi), dst, cv::cuda::COLOR_BayerGR2BGR_MHT);
     EXPECT_MAT_SIMILAR(img, dst, 5e-3);
+}
+
+CUDA_TEST_P(Demosaicing, Bayer2GRAY_MHT)
+{
+    const cv::cuda::GpuMat src = loadMat(randomMat(cv::Size(128, 128), CV_8UC1), useRoi);
+
+    for (int i = 0; i < 4; ++i)
+    {
+        cv::cuda::GpuMat dst, bgr, dst_gold;
+        cv::cuda::demosaicing(src, dst, cv::cuda::COLOR_BayerBG2GRAY_MHT + i);
+        cv::cuda::demosaicing(src, bgr, cv::cuda::COLOR_BayerBG2BGR_MHT + i);
+        cv::cuda::cvtColor(bgr, dst_gold, cv::COLOR_BGR2GRAY);
+        EXPECT_MAT_NEAR(dst_gold, dst, 1); // the two round the weights differently
+    }
 }
 
 INSTANTIATE_TEST_CASE_P(CUDA_ImgProc, Demosaicing, testing::Combine(ALL_DEVICES, WHOLE_SUBMAT));
