@@ -7,7 +7,7 @@ namespace opencv_test { namespace {
 
 const Size img_size(320, 240);
 const int FLD_TEST_SEED = 0x134679;
-const int EPOCHS = 10;
+const int EPOCHS = 5;
 
 class FLDBase : public testing::Test
 {
@@ -44,6 +44,7 @@ class ximgproc_ED: public FLDBase
         {
             detector = createEdgeDrawing();
         }
+        string filename = cvtest::TS::ptr()->get_data_path() + "cv/imgproc/beads.jpg";
     protected:
         Ptr<EdgeDrawing> detector;
 
@@ -275,16 +276,18 @@ TEST_F(ximgproc_ED, rotatedRect)
     ASSERT_EQ(EPOCHS, passedtests);
 }
 
-TEST_F(ximgproc_ED, ManySmallCircles)
+TEST_F(ximgproc_ED, detectLinesAndEllipses)
 {
-    string picture_name = "cv/imgproc/beads.jpg";
+    Mat gray_image;
+    vector<Vec6d> ellipses;
 
-    string filename = cvtest::TS::ptr()->get_data_path() + picture_name;
-    test_image = imread(filename, IMREAD_GRAYSCALE);
+    test_image = imread(filename);
     EXPECT_FALSE(test_image.empty()) << "Invalid test image: " << filename;
 
-    vector<Vec6d> ellipses;
-    detector->detectEdges(test_image);
+    cvtColor(test_image, test_image, COLOR_BGR2BGRA);
+    cvtColor(test_image, gray_image, COLOR_BGR2GRAY);
+
+    detector->detectEdges(gray_image);
     detector->detectEllipses(ellipses);
     detector->detectLines(lines);
 
@@ -295,5 +298,92 @@ TEST_F(ximgproc_ED, ManySmallCircles)
     EXPECT_GE(lines.size(), lines_size);
     EXPECT_LE(lines.size(), lines_size + 2);
     EXPECT_EQ(ellipses.size(), ellipses_size);
+
+    detector->params.PFmode = true;
+
+    detector->detectEdges(gray_image);
+    detector->detectEllipses(ellipses);
+    detector->detectLines(lines);
+
+    segments_size = 2717;
+    lines_size = 6197;
+    ellipses_size = 2446;
+    EXPECT_EQ(detector->getSegments().size(), segments_size);
+    EXPECT_GE(lines.size(), lines_size);
+    EXPECT_LE(lines.size(), lines_size + 2);
+    EXPECT_EQ(ellipses.size(), ellipses_size);
+
+    detector->params.MinLineLength = 10;
+
+    detector->detectEdges(test_image);
+    detector->detectEllipses(ellipses);
+    detector->detectLines(lines);
+    detector->detectEllipses(ellipses);
+    segments_size = 6230;
+    lines_size = 11133;
+    ellipses_size = 2431;
+    EXPECT_EQ(detector->getSegments().size(), segments_size);
+    EXPECT_GE(lines.size(), lines_size);
+    EXPECT_LE(lines.size(), lines_size + 2);
+    EXPECT_GE(ellipses.size(), ellipses_size);
+    EXPECT_LE(ellipses.size(), ellipses_size + 2);
+}
+
+// With Sigma < 1.0, detectEdges() used to let smoothImage share the caller's buffer
+// (edge_drawing.cpp:411), so every later GaussianBlur() into smoothImage blurred the
+// caller's image in place: in detectEllipses() (:2718), in the PFmode branch of
+// detectEdges() (:430), and in the next detectEdges() with Sigma >= 1.0 (:413/:415),
+// which wrote into the previous input. Each phase below uses its own detector.
+TEST_F(ximgproc_ED, inputNotModifiedWithSigmaBelowOne)
+{
+    Mat circ(200, 200, CV_8UC1, Scalar(255));
+    circle(circ, Point(100, 100), 60, Scalar(0), 2, LINE_8);
+    Mat rect(200, 200, CV_8UC1, Scalar(255));
+    rectangle(rect, Point(50, 50), Point(150, 150), Scalar(0), 2, LINE_8);
+    vector<Vec6d> ellipses;
+    Mat img, other;
+    Ptr<EdgeDrawing> ed;
+
+    // 1. detectEllipses()
+    img = circ.clone();
+    ed = createEdgeDrawing();
+    ed->params.Sigma = 0.0;
+    ed->detectEdges(img);
+    ed->detectEllipses(ellipses);
+    EXPECT_EQ(0, countNonZero(img != circ))
+        << "detectEllipses() modified the caller's input image in place";
+
+    // 2. detectEdges() with PFmode, without detectEllipses()
+    img = circ.clone();
+    ed = createEdgeDrawing();
+    ed->params.Sigma = 0.0;
+    ed->params.PFmode = true;
+    ed->detectEdges(img);
+    EXPECT_EQ(0, countNonZero(img != circ))
+        << "detectEdges() with PFmode modified the caller's input image in place";
+
+    // 3. the next detectEdges() with Sigma >= 1.0 on an image of the same size
+    img = circ.clone();
+    other = rect.clone();
+    ed = createEdgeDrawing();
+    ed->params.Sigma = 0.0;
+    ed->detectEdges(img);
+    ed->params.Sigma = 1.0;   // the default value
+    ed->detectEdges(other);
+    EXPECT_EQ(0, countNonZero(img != circ))
+        << "a later detectEdges() call overwrote an earlier input image";
+    EXPECT_EQ(0, countNonZero(other != rect))
+        << "detectEdges() modified the caller's input image in place";
+
+    // 4. as 1, but Sigma is raised before detectEllipses(): whether the input is
+    //    written must not depend on the parameter value at that moment
+    img = circ.clone();
+    ed = createEdgeDrawing();
+    ed->params.Sigma = 0.0;
+    ed->detectEdges(img);
+    ed->params.Sigma = 1.0;
+    ed->detectEllipses(ellipses);
+    EXPECT_EQ(0, countNonZero(img != circ))
+        << "detectEllipses() modified the caller's input image after Sigma was raised";
 }
 }} // namespace

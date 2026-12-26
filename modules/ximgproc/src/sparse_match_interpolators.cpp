@@ -198,7 +198,7 @@ void EdgeAwareInterpolatorImpl::interpolate(InputArray from_image, InputArray fr
         matches_vector[i] = SparseMatch(from_mat.at<Point2f>(i), to_mat.at<Point2f>(i));
 
 
-    sort(matches_vector.begin(),matches_vector.end());
+    std::sort(matches_vector.begin(),matches_vector.end());
 
     match_num = (int)matches_vector.size();
     CV_Assert(match_num<SHRT_MAX);
@@ -1701,10 +1701,11 @@ int RICInterpolatorImpl::PropagateModels(int spCnt, Mat & spNN, vector<int> & su
         }
     }
     );
-    parallel_for_(Range(0, iterCnt), [&](const Range& range)
+    // Each pass improves the models the previous pass left in outModels, inLierFlag and bestCost,
+    // and all passes share tmpModel and tmpInlierFlag, so the passes must run one after another.
     {
         vector<int> vFlags(spCnt);
-        for (int iter = range.start; iter < range.end; iter++)
+        for (int iter = 0; iter < iterCnt; iter++)
         {
             fill(vFlags.begin(), vFlags.end(), 0);
 
@@ -1759,7 +1760,6 @@ int RICInterpolatorImpl::PropagateModels(int spCnt, Mat & spNN, vector<int> & su
             }
         }
     }
-    );
     // refinement
     if (refine_models)
     {

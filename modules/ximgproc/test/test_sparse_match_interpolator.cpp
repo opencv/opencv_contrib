@@ -17,22 +17,22 @@ Mat readOpticalFlow( const String& path )
 //    CV_Assert(sizeof(float) == 4);
     //FIXME: ensure right sizes of int and float - here and in writeOpticalFlow()
 
-    Mat_<Point2f> flow;
+    Mat flow;
     std::ifstream file(path.c_str(), std::ios_base::binary);
     if ( !file.good() )
-        return std::move(flow); // no file - return empty matrix
+        return flow; // no file - return empty matrix
 
     float tag;
     file.read((char*) &tag, sizeof(float));
     if ( tag != FLOW_TAG_FLOAT )
-        return std::move(flow);
+        return flow;
 
     int width, height;
 
     file.read((char*) &width, 4);
     file.read((char*) &height, 4);
 
-    flow.create(height, width);
+    flow.create(height, width, CV_32FC2);
 
     for ( int i = 0; i < flow.rows; ++i )
     {
@@ -44,14 +44,14 @@ Mat readOpticalFlow( const String& path )
             if ( !file.good() )
             {
                 flow.release();
-                return std::move(flow);
+                return flow;
             }
 
-            flow(i, j) = u;
+            flow.at<Point2f>(i, j) = u;
         }
     }
     file.close();
-    return std::move(flow);
+    return flow;
 }
 
 CV_ENUM(GuideTypes, CV_8UC1, CV_8UC3)
@@ -101,6 +101,45 @@ TEST(InterpolatorTest, ReferenceAccuracy)
     EXPECT_LE(cv::norm(res_flow, ref_flow, NORM_INF), MAX_DIF);
     EXPECT_LE(cv::norm(res_flow, ref_flow, NORM_L1) , MAX_MEAN_DIF*res_flow.total());
 
+}
+
+// https://github.com/opencv/opencv_contrib/issues/4260
+TEST(InterpolatorTest, RICSameResultOnAnyNumberOfThreads)
+{
+    if (cv::getNumberOfCPUs() == 1)
+        return;
+
+    string dir = getDataDir() + "cv/sparse_match_interpolator";
+    Mat src = imread(getDataDir() + "cv/optflow/RubberWhale1.png", IMREAD_COLOR);
+    Mat src1 = imread(getDataDir() + "cv/optflow/RubberWhale2.png", IMREAD_COLOR);
+    ASSERT_FALSE(src.empty());
+    ASSERT_FALSE(src1.empty());
+
+    std::ifstream file((dir + "/RubberWhale_sparse_matches.txt").c_str());
+    float from_x, from_y, to_x, to_y;
+    vector<Point2f> from_points;
+    vector<Point2f> to_points;
+    while (file >> from_x >> from_y >> to_x >> to_y)
+    {
+        from_points.push_back(Point2f(from_x, from_y));
+        to_points.push_back(Point2f(to_x, to_y));
+    }
+    ASSERT_FALSE(from_points.empty());
+
+    const int origThreads = cv::getNumThreads();
+    Mat flowOneThread;
+    cv::setNumThreads(1);
+    createRICInterpolator()->interpolate(src, from_points, src1, to_points, flowOneThread);
+
+    cv::setNumThreads(4);
+    for (int run = 0; run < 3; ++run)
+    {
+        Mat flow;
+        createRICInterpolator()->interpolate(src, from_points, src1, to_points, flow);
+        // the flows still differ by about 5e-6 pixel: allow that, but not a different model
+        EXPECT_LE(cv::norm(flow, flowOneThread, NORM_INF), 0.01) << "run " << run;
+    }
+    cv::setNumThreads(origThreads);
 }
 
 TEST(InterpolatorTest, RICReferenceAccuracy)
