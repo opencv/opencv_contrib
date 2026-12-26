@@ -702,32 +702,6 @@ multiply_by_K_inv(const Matx<T, 3, 3> & K_inv, U a, U b, U c, Vec<T, 3> &res)
     delete_normals_impl(rgbd_normals_impl_, method_, depth_);
   }
 
-  RgbdNormals::RgbdNormals(const RgbdNormals& other)
-      : Algorithm(other),
-        rows_(other.rows_),
-        cols_(other.cols_),
-        depth_(other.depth_),
-        K_(other.K_.clone()),
-        window_size_(other.window_size_),
-        method_(other.method_),
-        rgbd_normals_impl_(0)
-  {
-  }
-
-  RgbdNormals&
-  RgbdNormals::operator=(const RgbdNormals& other)
-  {
-    RgbdNormals tmp(other);
-    std::swap(rows_, tmp.rows_);
-    std::swap(cols_, tmp.cols_);
-    std::swap(depth_, tmp.depth_);
-    std::swap(K_, tmp.K_);
-    std::swap(window_size_, tmp.window_size_);
-    std::swap(method_, tmp.method_);
-    std::swap(rgbd_normals_impl_, tmp.rgbd_normals_impl_);
-    return *this;
-  }
-
   void
   RgbdNormals::initialize_normals_impl(int rows, int cols, int depth, const Mat & K, int window_size,
                                        int method_in) const
@@ -794,6 +768,8 @@ multiply_by_K_inv(const Matx<T, 3, 3> & K_inv, U a, U b, U c, Vec<T, 3> &res)
     Mat points3d_ori = points3d_in.getMat();
 
     CV_Assert(points3d_ori.dims == 2);
+    CV_CheckEQ(points3d_ori.rows, rows_, "Input height must match RgbdNormals rows");
+    CV_CheckEQ(points3d_ori.cols, cols_, "Input width must match RgbdNormals cols");
     // Either we have 3d points or a depth image
     switch (method_)
     {
@@ -815,9 +791,6 @@ multiply_by_K_inv(const Matx<T, 3, 3> & K_inv, U a, U b, U c, Vec<T, 3> &res)
         break;
       }
     }
-
-    CV_CheckEQ(points3d_ori.rows, rows_, "Invalid input height for RgbdNormals");
-    CV_CheckEQ(points3d_ori.cols, cols_, "Invalid input width for RgbdNormals");
 
     // Initialize the pimpl
     initialize();
