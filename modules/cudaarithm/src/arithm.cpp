@@ -42,6 +42,9 @@
 
 #include "precomp.hpp"
 
+#include <map>
+#include <mutex>
+
 using namespace cv;
 using namespace cv::cuda;
 
@@ -223,8 +226,39 @@ void cv::cuda::gemm(InputArray _src1, InputArray _src2, double alpha, InputArray
         }
     }
 
+#if CUDART_VERSION >= 12000
+    // Keep one cuBLAS handle for each CUDA context: creating one is slow, and destroying it waits for the whole device.
+    // They are never destroyed, because their context may be gone first.
+    static std::map<unsigned long long, cublasHandle_t> handles;
+    static std::mutex mutex;
+    std::unique_lock<std::mutex> lock(mutex, std::defer_lock);
+
+    cublasHandle_t handle = 0;
+    bool cached = false;
+    unsigned long long contextId = 0; // each context, also the one after resetDevice(), has its own legacy stream
+    cudaError_t idErr = cudaStreamGetId(cudaStreamLegacy, &contextId);
+    if (idErr == cudaSuccess)
+    {
+        lock.lock();
+        cublasHandle_t& cachedHandle = handles[contextId];
+        if (!cachedHandle)
+            cublasSafeCall( cublasCreate_v2(&cachedHandle) );
+        handle = cachedHandle;
+        cached = true;
+    }
+    else if (idErr == cudaErrorCallRequiresNewerDriver || idErr == cudaErrorNotSupported)
+    {
+        cudaGetLastError();
+        cublasSafeCall( cublasCreate_v2(&handle) );
+    }
+    else
+    {
+        cudaSafeCall( idErr );
+    }
+#else
     cublasHandle_t handle;
     cublasSafeCall( cublasCreate_v2(&handle) );
+#endif
 
     cublasSafeCall( cublasSetStream_v2(handle, StreamAccessor::getStream(stream)) );
 
@@ -281,7 +315,20 @@ void cv::cuda::gemm(InputArray _src1, InputArray _src2, double alpha, InputArray
         break;
     }
 
+#if CUDART_VERSION >= 12000
+    if (cached)
+    {
+        lock.unlock();
+        if (!stream)
+            cudaSafeCall( cudaStreamSynchronize(0) );
+    }
+    else
+    {
+        cublasSafeCall( cublasDestroy_v2(handle) );
+    }
+#else
     cublasSafeCall( cublasDestroy_v2(handle) );
+#endif
 
     syncOutput(dst, _dst, stream);
 #endif
