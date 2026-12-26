@@ -452,4 +452,17 @@ TEST(Rgbd_Plane, regression_2309_valgrind_check)
     plane_detector(points, mask, planes);  // Will corrupt memory; valgrind gets triggered
 }
 
+TEST(Rgbd_Normals, rejected_window_size)
+{
+  Mat K = (Mat_<float>(3, 3) << 525.f, 0.f, 32.f, 0.f, 525.f, 24.f, 0.f, 0.f, 1.f);
+  RgbdNormals computer(48, 64, CV_32F, K);
+  computer.initialize();
+  computer.setWindowSize(4);
+  EXPECT_THROW(computer.initialize(), cv::Exception);
+  computer.setWindowSize(3);
+  EXPECT_NO_THROW(computer.initialize());
+  computer.setMethod(-1);
+  EXPECT_THROW(computer.initialize(), cv::Exception);
+}
+
 }} // namespace
