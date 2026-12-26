@@ -281,6 +281,42 @@ INSTANTIATE_TEST_CASE_P(CUDA_Filters, SeparableLinearFilter, testing::Combine(
                     BorderType(cv::BORDER_REFLECT)),
     WHOLE_SUBMAT));
 
+PARAM_TEST_CASE(SeparableLinearFilterLargeKernel, cv::cuda::DeviceInfo, MatType, Anchor, BorderType)
+{
+};
+
+CUDA_TEST_P(SeparableLinearFilterLargeKernel, Accuracy)
+{
+    cv::cuda::setDevice(GET_PARAM(0).deviceID());
+    const cv::Point anchor = GET_PARAM(2);
+    const int borderType = GET_PARAM(3);
+
+    // the image is lower than the reach of the column kernel
+    const cv::Mat src = randomMat(cv::Size(100, 30), GET_PARAM(1));
+    cv::Mat rowKernel = randomMat(cv::Size(33, 1), CV_32FC1, 0.0, 1.0);
+    cv::Mat columnKernel = randomMat(cv::Size(65, 1), CV_32FC1, 0.0, 1.0);
+    rowKernel /= cv::sum(rowKernel)[0];
+    columnKernel /= cv::sum(columnKernel)[0];
+
+    cv::Ptr<cv::cuda::Filter> filter = cv::cuda::createSeparableLinearFilter(src.type(), -1, rowKernel, columnKernel, anchor, borderType);
+
+    cv::cuda::GpuMat dst;
+    filter->apply(loadMat(src, true), dst);
+
+    // cv::sepFilter2D() has no BORDER_WRAP, so add the border first
+    cv::Mat padded, dst_gold;
+    cv::copyMakeBorder(src, padded, 65, 65, 65, 65, borderType);
+    cv::sepFilter2D(padded, dst_gold, -1, rowKernel, columnKernel, anchor);
+
+    EXPECT_MAT_NEAR(dst_gold(cv::Rect(65, 65, src.cols, src.rows)), dst, src.depth() < CV_32F ? 1.0 : 1e-3);
+}
+
+INSTANTIATE_TEST_CASE_P(CUDA_Filters, SeparableLinearFilterLargeKernel, testing::Combine(
+    ALL_DEVICES,
+    testing::Values(MatType(CV_8UC4), MatType(CV_32FC1)),
+    testing::Values(Anchor(cv::Point(-1, -1)), Anchor(cv::Point(0, 0)), Anchor(cv::Point(2, 2))),
+    ALL_BORDER_TYPES));
+
 PARAM_TEST_CASE(SeparableLinearFilterWithEmptyKernels, cv::cuda::DeviceInfo, MatDepth, Channels, MatDepth, bool, bool, bool)
 {
     cv::cuda::DeviceInfo devInfo;
@@ -559,12 +595,24 @@ INSTANTIATE_TEST_CASE_P(CUDA_Filters, GaussianBlur, testing::Combine(
                     KSize(cv::Size(25, 25)),
                     KSize(cv::Size(27, 27)),
                     KSize(cv::Size(29, 29)),
-                    KSize(cv::Size(31, 31))),
+                    KSize(cv::Size(31, 31)),
+                    KSize(cv::Size(33, 33))),
     testing::Values(BorderType(cv::BORDER_REFLECT101),
                     BorderType(cv::BORDER_REPLICATE),
                     BorderType(cv::BORDER_CONSTANT),
                     BorderType(cv::BORDER_REFLECT)),
     WHOLE_SUBMAT));
+
+TEST(CUDA_Filters_GaussianBlur, AutoLargeKSize)
+{
+    const cv::Mat src = randomMat(cv::Size(160, 120), CV_32FC1);
+    cv::Ptr<cv::cuda::Filter> gauss = cv::cuda::createGaussianFilter(CV_32FC1, -1, cv::Size(0, 0), 22.0);
+    cv::cuda::GpuMat dst;
+    gauss->apply(cv::cuda::GpuMat(src), dst);
+    cv::Mat gold;
+    cv::GaussianBlur(src, gold, cv::Size(0, 0), 22.0);
+    EXPECT_MAT_NEAR(gold, dst, 1e-3);
+}
 
 /////////////////////////////////////////////////////////////////////////////////////////////////
 // Erode
