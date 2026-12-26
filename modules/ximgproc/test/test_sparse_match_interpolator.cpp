@@ -216,5 +216,28 @@ TEST_P(InterpolatorTest, MultiThreadReproducibility)
 }
 INSTANTIATE_TEST_CASE_P(FullSet,InterpolatorTest, Combine(Values(szODD,szVGA), GuideTypes::all()));
 
+// https://github.com/opencv/opencv_contrib/issues/3097
+TEST(InterpolatorTest, RICReuseInstance)
+{
+    cv::setNumThreads(1); // for bit-exact results
+    RNG& rng = theRNG();
+    Mat image(120, 160, CV_8UC3);
+    rng.fill(image, RNG::UNIFORM, 0, 256);
+
+    Ptr<RICInterpolator> reused = createRICInterpolator();
+    for (int count : {1200, 600, 900}) // the second call has fewer matches than the first
+    {
+        vector<Point2f> from, to;
+        for (int i = 0; i < count; ++i)
+        {
+            from.push_back(Point2f(rng.uniform(0.f, image.cols - 1.f), rng.uniform(0.f, image.rows - 1.f)));
+            to.push_back(from[i] + Point2f(rng.uniform(-4.f, 4.f), rng.uniform(-4.f, 4.f)));
+        }
+        Mat flow, expected;
+        reused->interpolate(image, from, noArray(), to, flow);
+        createRICInterpolator()->interpolate(image, from, noArray(), to, expected);
+        EXPECT_EQ(0.0, cvtest::norm(expected, flow, NORM_INF)) << count << " matches";
+    }
+}
 
 }} // namespace
