@@ -1,0 +1,192 @@
+// This file is part of OpenCV project.
+// It is subject to the license terms in the LICENSE file found in the top-level directory
+// of this distribution and at http://opencv.org/license.html
+
+#include "../precomp.hpp"
+
+#ifdef HAVE_EIGEN
+#include "../Utils_Npnp/Definitions.h"
+#include "DualVar.h"
+#include "../Utils_Npnp/GeneralUtils.h"
+#include "NPnpProblemSolver.h"
+#include "NPnpResult.h"
+#include <Eigen/Cholesky>
+#include <Eigen/Eigenvalues>
+#include <Eigen/LU>
+#include <functional>
+#include <memory>
+
+namespace NPnP
+{
+
+    void PnpProblemSolver::line_search(
+        const ColVector<Y_SIZE> &delta_y,
+        const std::function<double(const ColVector<Y_SIZE> &)> &obj_func,
+        std::shared_ptr<BarrierMethodSettings> barrier_settings)
+    {
+        dual_var->B_vec.noalias() = -A_rows * delta_y;
+        Eigen::Map<ColMatrix<M_MATRIX_DIM, M_MATRIX_DIM>> B_15_15(
+            dual_var->B_vec.data() + NUM_CONSTRAINTS, M_MATRIX_DIM, M_MATRIX_DIM);
+
+        double eigs_pow_minus1[M_MATRIX_DIM];
+        Eigen::LLT<Eigen::Ref<ColMatrix<M_MATRIX_DIM, M_MATRIX_DIM>>>
+            llt_of_matrix_15_15(dual_var->matrix_15_15);
+        dual_var->temp_col_1.noalias() =
+            llt_of_matrix_15_15.matrixL().toDenseMatrix();
+        dual_var->temp_row_2.noalias() =
+            dual_var->temp_col_1.inverse(); // temp_row_2 = L^-1
+        dual_var->temp_row_1.noalias() = dual_var->temp_row_2 * B_15_15;
+        dual_var->temp_col_2.noalias() =
+            dual_var->temp_row_1 * dual_var->temp_row_2.transpose();
+        dual_var->temp_vec.noalias() =
+            dual_var->temp_col_2.selfadjointView<Eigen::Upper>().eigenvalues();
+        auto &eigs = dual_var->temp_vec;
+        for (int i = 0; i < M_MATRIX_DIM; i++)
+            eigs_pow_minus1[i] = 1.0 / eigs(i, 0);
+        auto const_val = obj_func(delta_y);
+        std::function<double(double)> line_search_gradient =
+            [const_val, &eigs_pow_minus1](double t)
+        {
+            double res = const_val;
+            for (double eig : eigs_pow_minus1)
+                res -= 1.0 / (eig + t);
+            return res;
+        };
+        auto min_val = 1.0;
+        for (int i = 0; i < M_MATRIX_DIM; i++)
+        {
+            auto eig = eigs(i, 0);
+            if (eig < 0.0)
+                min_val = min2(min_val, 0.9999 * (-1.0 / eig));
+        }
+        auto result = find_zero_bin_search(line_search_gradient, 0.0, min_val,
+                                           barrier_settings->binary_search_depth);
+        dual_var->set_y_vec(dual_var->y_vec + result * delta_y, A_rows, c_vec);
+    }
+
+    // A planar object has two poses with the same error, one of them behind the camera. The relaxation then
+    // converges to a mix of both, and the quaternion read from it is not close to either. Both solutions lie in
+    // the span of the two main eigenvectors of the second moments, so look for the best start point there.
+    Eigen::Vector4d PnpProblemSolver::best_quaternion_in_dominant_plane(
+        std::shared_ptr<PnpObjective> pnp_objective)
+    {
+        const int num_angles = 16;
+        Eigen::SelfAdjointEigenSolver<Eigen::Matrix4d> eig(dual_var->second_moments());
+        const Eigen::Vector4d u = eig.eigenvectors().col(3), v = eig.eigenvectors().col(2);
+
+        Eigen::Vector4d best = u;
+        double best_cost = PnpResult(u, pnp_objective).cost();
+        for (int i = 1; i < num_angles; i++)
+        {
+            const double angle = CV_PI * i / num_angles;
+            const Eigen::Vector4d q = std::cos(angle) * u + std::sin(angle) * v;
+            const double cost = PnpResult(q, pnp_objective).cost();
+            if (cost < best_cost)
+            {
+                best_cost = cost;
+                best = q;
+            }
+        }
+        return best;
+    }
+
+    void PnpProblemSolver::centering_step(
+        const std::function<double(const ColVector<Y_SIZE> &)> &obj_func,
+        const std::function<const Eigen::VectorXd &(DualVar &)> &gen_grad,
+        const std::function<const Eigen::MatrixXd &(DualVar &)> &gen_hess,
+        PnpResult &pnp_result,
+        std::shared_ptr<PnpObjective> pnp_objective,
+        std::shared_ptr<BarrierMethodSettings> barrier_method_settings)
+    {
+        int inner_iteration = 1;
+
+        while (true)
+        {
+            auto &y = *(this->dual_var);
+            auto &mat = y.equation_mat;
+            auto &const_vec = y.equation_result;
+            auto &res = y.res_vec_84;
+            auto &temp = y.temp_vec_69;
+
+            auto &hessian = gen_hess(y);
+            auto &gradient = gen_grad(y);
+
+            mat.block(0, 0, Y_SIZE, Y_SIZE) = hessian;
+            const_vec.block(0, 0, Y_SIZE, 1) = -gradient;
+            const_vec.block(Y_SIZE, 0, NUM_CONSTRAINTS, 1) = y.zero_vars;
+            res.noalias() = mat.partialPivLu().solve(const_vec).eval();
+            auto delta_y = res.head<Y_SIZE>();
+            temp.noalias() = delta_y.transpose() * hessian;
+            double distance_to_optimal = temp.dot(delta_y);
+            this->line_search(delta_y, obj_func, barrier_method_settings);
+
+            if ((inner_iteration >= barrier_method_settings->max_inner_iterations) ||
+                !(distance_to_optimal >= 1.0)) // also stops on NaN
+            {
+
+                auto current_quats = dual_var->extract_quaternions();
+                PnpResult current_result(current_quats, pnp_objective);
+                if (current_result.cost() < pnp_result.cost())
+                    pnp_result = current_result;
+                current_result =
+                    PnpResult(this->perform_local_search(pnp_objective, current_quats),
+                              pnp_objective);
+                if (current_result.cost() < pnp_result.cost())
+                    pnp_result = current_result;
+                current_result = PnpResult(
+                    this->perform_local_search(
+                        pnp_objective, best_quaternion_in_dominant_plane(pnp_objective)),
+                    pnp_objective);
+                if (current_result.cost() < pnp_result.cost())
+                    pnp_result = current_result;
+                break;
+            }
+            inner_iteration++;
+        }
+    }
+
+    PnpResult PnpProblemSolver::solve_pnp(
+        std::shared_ptr<PnpObjective> pnp_objective,
+        std::shared_ptr<BarrierMethodSettings> barrier_method_settings)
+    {
+        double t = 1000; // 1/t is the barrier weight
+        bool is_last_iter = false;
+        Eigen::VectorXd gradient = Eigen::VectorXd::Zero(Y_SIZE);
+
+        std::function<double(const ColVector<Y_SIZE> &)> obj_func =
+            [&pnp_objective, &t](const ColVector<Y_SIZE> &y_vec) -> double
+        {
+            return -t * pnp_objective->b.tail<35>().dot(
+                            y_vec.tail<35>()); // first 34 values of b are zeros
+        };
+        std::function<const Eigen::VectorXd &(DualVar &)> calc_grad =
+            [this, &gradient, &pnp_objective,
+             &t](DualVar &y) -> const Eigen::VectorXd &
+        {
+            gradient.noalias() =
+                -t * pnp_objective->b.transpose() + (*(y.cone_barrier_gradient(*this)));
+            return gradient;
+        };
+        std::function<const Eigen::MatrixXd &(DualVar &)> calc_hess =
+            [this, &pnp_objective, &t](DualVar &y) -> const Eigen::MatrixXd &
+        {
+            return *(y.cone_barrier_hessian(*this));
+        };
+
+        dual_var = DualVar::init(init_y, A_rows, zero_sub_A_rows, c_vec);
+
+        PnpResult pnp_result(dual_var->extract_quaternions(), pnp_objective);
+
+        while (!is_last_iter)
+        {
+            is_last_iter = t * barrier_method_settings->miu >
+                           1.0 / barrier_method_settings->epsilon;
+            this->centering_step(obj_func, calc_grad, calc_hess, pnp_result, pnp_objective,
+                                 barrier_method_settings);
+            t *= barrier_method_settings->miu;
+        }
+
+        return pnp_result;
+    }
+} // namespace NPnP
+#endif
