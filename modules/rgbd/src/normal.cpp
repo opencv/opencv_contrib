@@ -727,9 +727,16 @@ multiply_by_K_inv(const Matx<T, 3, 3> & K_inv, U a, U b, U c, Vec<T, 3> &res)
       initialize_normals_impl(rows_, cols_, depth_, K_, window_size_, method_);
     else if (!reinterpret_cast<RgbdNormalsImpl *>(rgbd_normals_impl_)->validate(rows_, cols_, depth_, K_, window_size_,
                                                                                 method_)) {
-      delete_normals_impl(rgbd_normals_impl_, method_, depth_);
+      void *old_impl = rgbd_normals_impl_;
       rgbd_normals_impl_ = 0;
-      initialize_normals_impl(rows_, cols_, depth_, K_, window_size_, method_);
+      try {
+        initialize_normals_impl(rows_, cols_, depth_, K_, window_size_, method_);
+      } catch (...) {
+        delete_normals_impl(rgbd_normals_impl_, method_, depth_);
+        rgbd_normals_impl_ = old_impl;
+        throw;
+      }
+      delete_normals_impl(old_impl, method_, depth_);
     }
   }
 
