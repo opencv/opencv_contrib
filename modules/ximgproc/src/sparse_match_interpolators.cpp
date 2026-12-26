@@ -1110,10 +1110,6 @@ private:
 
 void RICInterpolatorImpl::interpolate(InputArray from_image, InputArray from_points, InputArray to_image, InputArray to_points, OutputArray dense_flow)
 {
-    // a map from setCostMap() is for this call only, also if the call fails
-    Mat costs = costMap;
-    costMap.release();
-
     CV_Assert(!from_image.empty());
     CV_Assert(from_image.depth() == CV_8U);
     CV_Assert((from_image.channels() == 3 || from_image.channels() == 1));
@@ -1157,28 +1153,28 @@ void RICInterpolatorImpl::interpolate(InputArray from_image, InputArray from_poi
     Mat matDistanceMap(src_size, CV_32FC1);
     matDistanceMap.setTo(1e10);
 
-    if (costs.empty())
+    if (costMap.empty())
     {
-        costs.create(src_size, CV_32FC1);
-        computeGradientMagnitude(src, costs);
+        costMap.create(src_size, CV_32FC1);
+        computeGradientMagnitude(src, costMap);
     }
     else
-        CV_Assert(costs.rows == src.rows && costs.cols == src.cols );
+        CV_Assert(costMap.rows == src.rows && costMap.cols == src.cols );
 
-    costs = (1000.0f - lambda) + lambda * costs;
+    costMap = (1000.0f - lambda) + lambda * costMap;
 
     for (unsigned int i = 0; i < matches_vector.size(); i++)
     {
         const SparseMatch & p = matches_vector[i];
         Point pos(static_cast<int>(p.reference_image_pos.x), static_cast<int>(p.reference_image_pos.y));
         labels.at<int>(pos) = i;
-        matDistanceMap.at<float>(pos) = costs.at<float>(pos);
+        matDistanceMap.at<float>(pos) = costMap.at<float>(pos);
     }
 
-    geodesicDistanceTransform(matDistanceMap, costs);
+    geodesicDistanceTransform(matDistanceMap, costMap);
 
     g.assign(match_num, vector<node>());
-    buildGraph(matDistanceMap, costs);
+    buildGraph(matDistanceMap, costMap);
     parallel_for_(Range(0, getNumThreads()), [&](const Range & range)
     {
         int stripe_sz = (int)ceil(match_num / (double)getNumThreads());
@@ -1316,6 +1312,7 @@ void RICInterpolatorImpl::interpolate(InputArray from_image, InputArray from_poi
         fastGlobalSmootherFilter(prevGrey, dst, dst, fgs_lambda, fgs_sigma);
     }
     dst.copyTo(dense_flow.getMat());
+    costMap.release();
 }
 
 void RICInterpolatorImpl::geodesicDistanceTransform(Mat& distances, Mat& cost_map)

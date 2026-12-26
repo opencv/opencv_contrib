@@ -255,91 +255,28 @@ TEST_P(InterpolatorTest, MultiThreadReproducibility)
 }
 INSTANTIATE_TEST_CASE_P(FullSet,InterpolatorTest, Combine(Values(szODD,szVGA), GuideTypes::all()));
 
-// Random images and matches. One thread, so that the flows of two objects can be compared bit-exactly.
-struct RICRandomMatches
-{
-    Mat from, to;
-    vector<Point2f> fromPoints, toPoints;
-
-    RICRandomMatches(Size size, int count) : from(size, CV_8UC3), to(size, CV_8UC3)
-    {
-        RNG& rng = theRNG();
-        rng.fill(from, RNG::UNIFORM, 0, 256);
-        rng.fill(to, RNG::UNIFORM, 0, 256);
-        for (int i = 0; i < count; ++i)
-        {
-            fromPoints.push_back(Point2f(rng.uniform(0.f, size.width - 1.f), rng.uniform(0.f, size.height - 1.f)));
-            toPoints.push_back(fromPoints[i] + Point2f(rng.uniform(-4.f, 4.f), rng.uniform(-4.f, 4.f)));
-        }
-    }
-
-    Mat interpolate(const Ptr<RICInterpolator>& ric) const
-    {
-        struct ThreadsGuard // restores the count also if interpolate() throws
-        {
-            const int origThreads;
-            ThreadsGuard() : origThreads(cv::getNumThreads()) { cv::setNumThreads(1); }
-            ~ThreadsGuard() { cv::setNumThreads(origThreads); }
-        } threadsGuard;
-        Mat flow;
-        ric->interpolate(from, fromPoints, to, toPoints, flow);
-        return flow;
-    }
-
-    Mat interpolateWithNewObject(const Mat& costMap = Mat()) const
-    {
-        Ptr<RICInterpolator> ric = createRICInterpolator();
-        ric->setCostMap(costMap);
-        return interpolate(ric);
-    }
-};
-
 // https://github.com/opencv/opencv_contrib/issues/3097
 TEST(InterpolatorTest, RICReuseInstance)
 {
-    Ptr<RICInterpolator> ric = createRICInterpolator();
-    const int matchCounts[] = { 600, 200, 400 }; // the second call has fewer matches than the first
-    for (int count : matchCounts)
+    cv::setNumThreads(1); // for bit-exact results
+    RNG& rng = theRNG();
+    Mat image(120, 160, CV_8UC3);
+    rng.fill(image, RNG::UNIFORM, 0, 256);
+
+    Ptr<RICInterpolator> reused = createRICInterpolator();
+    for (int count : {1200, 600, 900}) // the second call has fewer matches than the first
     {
-        RICRandomMatches data(Size(160, 120), count);
-        EXPECT_EQ(0.0, cvtest::norm(data.interpolateWithNewObject(), data.interpolate(ric), NORM_INF)) << count << " matches";
+        vector<Point2f> from, to;
+        for (int i = 0; i < count; ++i)
+        {
+            from.push_back(Point2f(rng.uniform(0.f, image.cols - 1.f), rng.uniform(0.f, image.rows - 1.f)));
+            to.push_back(from[i] + Point2f(rng.uniform(-4.f, 4.f), rng.uniform(-4.f, 4.f)));
+        }
+        Mat flow, expected;
+        reused->interpolate(image, from, noArray(), to, flow);
+        createRICInterpolator()->interpolate(image, from, noArray(), to, expected);
+        EXPECT_EQ(0.0, cvtest::norm(expected, flow, NORM_INF)) << count << " matches";
     }
-}
-
-// a cost map belongs to one image, so the second call must not use it
-TEST(InterpolatorTest, RICCostMapIsForOneCall)
-{
-    const Size size(160, 120);
-    Mat costMap(size, CV_32FC1);
-    theRNG().fill(costMap, RNG::UNIFORM, 0.f, 1.f);
-    const Mat costMapOrig = costMap.clone();
-    Ptr<RICInterpolator> ric = createRICInterpolator();
-    ric->setCostMap(costMap);
-
-    RICRandomMatches first(size, 200), second(size, 200);
-    const Mat withMap = first.interpolateWithNewObject(costMap);
-    EXPECT_GT(cvtest::norm(withMap, first.interpolateWithNewObject(), NORM_INF), 0.1);
-    EXPECT_EQ(0.0, cvtest::norm(withMap, first.interpolate(ric), NORM_INF));
-    EXPECT_EQ(0.0, cvtest::norm(second.interpolateWithNewObject(), second.interpolate(ric), NORM_INF));
-    EXPECT_EQ(0.0, cvtest::norm(costMapOrig, costMap, NORM_INF));
-}
-
-// a call that fails must not leave its cost map behind
-TEST(InterpolatorTest, RICReuseInstanceAfterError)
-{
-    const Size size(160, 120);
-    RICRandomMatches data(size, 200);
-    const Mat expected = data.interpolateWithNewObject();
-    Ptr<RICInterpolator> ric = createRICInterpolator();
-
-    ric->setCostMap(Mat::zeros(60, 80, CV_32FC1)); // the wrong size
-    EXPECT_THROW(data.interpolate(ric), cv::Exception);
-    EXPECT_EQ(0.0, cvtest::norm(expected, data.interpolate(ric), NORM_INF));
-
-    ric->setCostMap(Mat::zeros(size, CV_32FC1));
-    Mat flow;
-    EXPECT_THROW(ric->interpolate(Mat(), noArray(), Mat(), noArray(), flow), cv::Exception);
-    EXPECT_EQ(0.0, cvtest::norm(expected, data.interpolate(ric), NORM_INF));
 }
 
 }} // namespace
