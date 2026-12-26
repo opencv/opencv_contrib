@@ -276,6 +276,33 @@ TEST_F(ximgproc_ED, rotatedRect)
     ASSERT_EQ(EPOCHS, passedtests);
 }
 
+// https://github.com/opencv/opencv_contrib/issues/4295
+TEST_F(ximgproc_ED, reuseAfterSmallerImage)
+{
+    Mat image = imread(filename, IMREAD_GRAYSCALE);
+    ASSERT_FALSE(image.empty());
+    Mat smallImage = image(Rect(image.cols / 2, image.rows / 2, 64, 48)).clone();
+    vector<Vec4f> expectedLines;
+    vector<Vec6d> expectedEllipses, ellipses;
+
+    Ptr<EdgeDrawing> newDetector = createEdgeDrawing();
+    newDetector->detectEdges(image);
+    newDetector->detectLines(expectedLines);
+    newDetector->detectEllipses(expectedEllipses);
+
+    detector->detectEdges(smallImage);
+    detector->detectLines(lines);
+    detector->detectEdges(image);
+    detector->detectLines(lines);
+    EXPECT_EQ(expectedLines, lines);
+
+    detector->detectEdges(smallImage);
+    detector->detectLines(lines);
+    detector->detectEdges(image);
+    detector->detectEllipses(ellipses);
+    EXPECT_EQ(expectedEllipses, ellipses);
+}
+
 TEST_F(ximgproc_ED, detectLinesAndEllipses)
 {
     Mat gray_image;
