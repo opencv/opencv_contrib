@@ -104,11 +104,30 @@ CUDA_TEST_P(Merge, Accuracy)
     }
 }
 
+CUDA_TEST_P(Merge, MultiChannelInputs)
+{
+    std::vector<cv::Mat> src;
+    std::vector<cv::cuda::GpuMat> d_src;
+    for (int i = 0; i < channels; ++i)
+    {
+        src.push_back(randomMat(size, CV_MAKE_TYPE(depth, i % 2 + 1)));
+        d_src.push_back(loadMat(src[i], useRoi));
+    }
+
+    cv::cuda::GpuMat dst;
+    cv::cuda::merge(d_src, dst);
+
+    cv::Mat dst_gold;
+    cv::merge(src, dst_gold);
+
+    EXPECT_MAT_NEAR(dst_gold, dst, 0.0);
+}
+
 INSTANTIATE_TEST_CASE_P(CUDA_Arithm, Merge, testing::Combine(
     ALL_DEVICES,
     DIFFERENT_SIZES,
     ALL_DEPTH,
-    testing::Values(1, 2, 3, 4),
+    testing::Values(1, 2, 3, 4, 6, 65),
     WHOLE_SUBMAT));
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -175,7 +194,7 @@ INSTANTIATE_TEST_CASE_P(CUDA_Arithm, Split, testing::Combine(
     ALL_DEVICES,
     DIFFERENT_SIZES,
     ALL_DEPTH,
-    testing::Values(1, 2, 3, 4),
+    testing::Values(1, 2, 3, 4, 6, 65),
     WHOLE_SUBMAT));
 
 ////////////////////////////////////////////////////////////////////////////////
