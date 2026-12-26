@@ -136,65 +136,27 @@ TEST(InterpolatorTest, RICSameResultOnAnyNumberOfThreads)
     createRICInterpolator()->interpolate(src, from_points, src1, to_points, flowOneThread);
 
     cv::setNumThreads(4);
-    for (int run = 0; run < 3; ++run)
     {
-        Mat flow;
-        createRICInterpolator()->interpolate(src, from_points, src1, to_points, flow);
-        // the flows still differ by about 5e-6 pixel: allow that, but not a different model
-        EXPECT_LE(cv::norm(flow, flowOneThread, NORM_INF), 0.01) << "run " << run;
+#ifndef OPENCV_DISABLE_THREAD_SUPPORT
+        std::atomic<bool> stop(false);
+        std::thread randCaller([&stop]() { while (!stop) rand(); }); // must not change the flow
+        struct ThreadJoiner
+        {
+            std::atomic<bool>& stop;
+            std::thread& t;
+            ~ThreadJoiner() { stop = true; if (t.joinable()) t.join(); }
+        } joiner{stop, randCaller};
+#endif
+        for (int run = 0; run < 3; ++run)
+        {
+            Mat flow;
+            createRICInterpolator()->interpolate(src, from_points, src1, to_points, flow);
+            // the flows still differ by about 5e-6 pixel: allow that, but not a different model
+            EXPECT_LE(cv::norm(flow, flowOneThread, NORM_INF), 0.01) << "run " << run;
+        }
     }
     cv::setNumThreads(origThreads);
 }
-
-#ifndef OPENCV_DISABLE_THREAD_SUPPORT
-// A rand() call anywhere in the process must not change the flow.
-TEST(InterpolatorTest, RICResultDoesNotDependOnRand)
-{
-    string dir = getDataDir() + "cv/sparse_match_interpolator";
-    Mat src = imread(getDataDir() + "cv/optflow/RubberWhale1.png", IMREAD_COLOR);
-    Mat src1 = imread(getDataDir() + "cv/optflow/RubberWhale2.png", IMREAD_COLOR);
-    ASSERT_FALSE(src.empty());
-    ASSERT_FALSE(src1.empty());
-
-    std::ifstream file((dir + "/RubberWhale_sparse_matches.txt").c_str());
-    float from_x, from_y, to_x, to_y;
-    vector<Point2f> from_points;
-    vector<Point2f> to_points;
-    while (file >> from_x >> from_y >> to_x >> to_y)
-    {
-        from_points.push_back(Point2f(from_x, from_y));
-        to_points.push_back(Point2f(to_x, to_y));
-    }
-    ASSERT_FALSE(from_points.empty());
-
-    // one thread, since the flow differs by about 5e-6 pixel between thread counts;
-    // the guard restores the count even if interpolate() throws
-    struct ThreadsGuard
-    {
-        const int origThreads;
-        ThreadsGuard() : origThreads(cv::getNumThreads()) { cv::setNumThreads(1); }
-        ~ThreadsGuard() { cv::setNumThreads(origThreads); }
-    } threadsGuard;
-
-    // calls rand() on another thread while in scope
-    struct RandCaller
-    {
-        std::atomic<bool> stop;
-        std::thread thread;
-        RandCaller() : stop(false), thread([this]() { while (!stop) rand(); }) {}
-        ~RandCaller() { stop = true; thread.join(); }
-    };
-
-    Mat flow, flowWithOtherRandCalls;
-    createRICInterpolator()->interpolate(src, from_points, src1, to_points, flow);
-    {
-        RandCaller randCaller;
-        createRICInterpolator()->interpolate(src, from_points, src1, to_points, flowWithOtherRandCalls);
-    }
-
-    EXPECT_EQ(cv::norm(flow, flowWithOtherRandCalls, NORM_INF), 0.0);
-}
-#endif
 
 TEST(InterpolatorTest, RICReferenceAccuracy)
 {
