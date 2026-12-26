@@ -768,6 +768,8 @@ multiply_by_K_inv(const Matx<T, 3, 3> & K_inv, U a, U b, U c, Vec<T, 3> &res)
     Mat points3d_ori = points3d_in.getMat();
 
     CV_Assert(points3d_ori.dims == 2);
+    CV_CheckEQ(points3d_ori.rows, rows_, "Input height must match RgbdNormals rows");
+    CV_CheckEQ(points3d_ori.cols, cols_, "Input width must match RgbdNormals cols");
     // Either we have 3d points or a depth image
     switch (method_)
     {
@@ -833,7 +835,7 @@ multiply_by_K_inv(const Matx<T, 3, 3> & K_inv, U a, U b, U c, Vec<T, 3> &res)
         if (points3d_ori.channels() == 3)
         {
           std::vector<Mat> channels;
-          split(points3d, channels);
+          split(points3d_ori, channels);
           depth = channels[2];
         }
         else
