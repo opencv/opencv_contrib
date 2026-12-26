@@ -102,6 +102,8 @@ void StereoSGMImpl::compute(InputArray _left, InputArray _right, OutputArray _di
     {
         CV_Error(Error::StsBadArg, "Unsupported mode");
     }
+    CV_CheckGE(params.P2, 0, "");
+    CV_CheckLE(params.P2, 224, "path costs of up to P2 + 31 are stored in 8 bits");
     const unsigned int num_paths = params.mode == MODE_HH4 ? 4 : 8;
 
     CV_Assert(left.type() == CV_8UC1 || left.type() == CV_16UC1);
