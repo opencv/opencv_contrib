@@ -2,62 +2,100 @@
 // It is subject to the license terms in the LICENSE file found in the top-level directory
 // of this distribution and at http://opencv.org/license.html.
 
-// Shared by row_filter.hpp and column_filter.hpp for the kernels that take ksize at run time.
-
 #ifndef OPENCV_CUDAFILTERS_ARBITRARY_KSIZE_HPP
 #define OPENCV_CUDAFILTERS_ARBITRARY_KSIZE_HPP
 
 #include "opencv2/core/cuda/common.hpp"
+#include "opencv2/core/cuda/saturate_cast.hpp"
+#include "opencv2/core/cuda/vec_math.hpp"
+
+using namespace cv::cuda;
+using namespace cv::cuda::device;
 
 namespace filter
 {
-    // One launch can hold this many blocks along y. The run-time kernels step through the rows beyond it.
-    const int MAX_GRID_Y = 65535;
-
-    // True when the kernel reaches a full image length or more past an edge. The Brd classes used by
-    // the fixed-size kernels mirror only one period, so BORDER_REFLECT and BORDER_REFLECT101 go wrong there.
-    inline bool kernelOutreachesImage(int ksize, int anchor, int len)
+    // Same index as cv::borderInterpolate(), for a position p outside a line of len pixels
+    __device__ __forceinline__ int borderIndex(int p, int len, int brd_type)
     {
-        return anchor >= len || ksize - anchor > len;
+        if (len <= 1)
+            return 0;
+        if (brd_type == cv::BORDER_REPLICATE)
+            return p < 0 ? 0 : len - 1;
+        if (brd_type == cv::BORDER_WRAP)
+            return (p % len + len) % len;
+
+        const int delta = brd_type == cv::BORDER_REFLECT101;
+        const int period = ::max(2 * (len - delta), 1);
+        p = (p % period + period) % period;
+        return p < len ? p : period - 1 + delta - p;
     }
 
-    // Index that position p maps to on a line of len elements, for p any distance outside it.
-    template <int BRD_TYPE>
-    __device__ __forceinline__ int borderIdx(int p, int len)
+    // Row filter (ROW) or column filter for any ksize. The filters for ksize <= 32 are faster:
+    // they keep the pixels around a block in shared memory.
+    template <bool ROW, typename T, typename D>
+    __global__ void linearFilterAnyKsize(const PtrStepSz<T> src, PtrStep<D> dst, const float* kernel, const int ksize, const int anchor, const int brd_type)
     {
-        if (BRD_TYPE == cv::BORDER_REPLICATE)
-            return p < 0 ? 0 : (p >= len ? len - 1 : p);
+        typedef typename TypeVec<float, VecTraits<T>::cn>::vec_type sum_t;
 
-        if (BRD_TYPE == cv::BORDER_WRAP)
+        const int x = blockIdx.x * blockDim.x + threadIdx.x;
+        if (x >= src.cols)
+            return;
+
+        const int y_step = gridDim.y * blockDim.y;
+        for (int y = blockIdx.y * blockDim.y + threadIdx.y; y < src.rows; y += y_step)
         {
-            p %= len;
-            if (p < 0)
-                p += len;
-            return p;
+            const int len = ROW ? src.cols : src.rows;
+            const int p0 = (ROW ? x : y) - anchor;
+            sum_t sum = VecTraits<sum_t>::all(0);
+
+            if (p0 >= 0 && p0 + ksize <= len)
+            {
+                for (int k = 0; k < ksize; ++k)
+                    sum = sum + saturate_cast<sum_t>(ROW ? src(y, p0 + k) : src(p0 + k, x)) * kernel[k];
+            }
+            else
+            {
+                const int k_start = ::min(::max(0, -p0), ksize);
+                const int k_end = ::max(k_start, ::min(ksize, len - p0));
+
+                if (brd_type != cv::BORDER_CONSTANT)
+                {
+                    for (int k = 0; k < k_start; ++k)
+                    {
+                        const int p = borderIndex(p0 + k, len, brd_type);
+                        sum = sum + saturate_cast<sum_t>(ROW ? src(y, p) : src(p, x)) * kernel[k];
+                    }
+                }
+                for (int k = k_start; k < k_end; ++k)
+                    sum = sum + saturate_cast<sum_t>(ROW ? src(y, p0 + k) : src(p0 + k, x)) * kernel[k];
+                if (brd_type != cv::BORDER_CONSTANT)
+                {
+                    for (int k = k_end; k < ksize; ++k)
+                    {
+                        const int p = borderIndex(p0 + k, len, brd_type);
+                        sum = sum + saturate_cast<sum_t>(ROW ? src(y, p) : src(p, x)) * kernel[k];
+                    }
+                }
+            }
+
+            dst(y, x) = saturate_cast<D>(sum);
         }
+    }
 
-        if (len == 1)
-            return 0;
+    template <bool ROW, typename T, typename D>
+    void linearAnyKsize(PtrStepSz<T> src, PtrStepSz<D> dst, const float* kernel, int ksize, int anchor, int brd_type, cudaStream_t stream)
+    {
+        if (src.rows <= 0 || src.cols <= 0)
+            return;
 
-        if (BRD_TYPE == cv::BORDER_REFLECT)
-        {
-            const int period = 2 * len;
-            p %= period;
-            if (p < 0)
-                p += period;
-            if (p >= len)
-                p = period - 1 - p;
-            return p;
-        }
+        const dim3 block(32, 8);
+        const dim3 grid(divUp(src.cols, block.x), ::min(divUp(src.rows, block.y), 65535));
 
-        // cv::BORDER_REFLECT101
-        const int period = 2 * (len - 1);
-        p %= period;
-        if (p < 0)
-            p += period;
-        if (p >= len)
-            p = period - p;
-        return p;
+        linearFilterAnyKsize<ROW, T, D><<<grid, block, 0, stream>>>(src, dst, kernel, ksize, anchor, brd_type);
+        cudaSafeCall( cudaGetLastError() );
+
+        if (stream == 0)
+            cudaSafeCall( cudaDeviceSynchronize() );
     }
 }
 

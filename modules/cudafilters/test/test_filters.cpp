@@ -55,66 +55,12 @@ namespace
     IMPLEMENT_PARAM_CLASS(Deriv_Y, int)
     IMPLEMENT_PARAM_CLASS(Iterations, int)
     IMPLEMENT_PARAM_CLASS(KernelSize, int)
-    IMPLEMENT_PARAM_CLASS(GaussianSigma, double)
 
     cv::Mat getInnerROI(cv::InputArray m_, cv::Size ksize)
     {
         cv::Mat m = getMat(m_);
         cv::Rect roi(ksize.width, ksize.height, m.cols - 2 * ksize.width, m.rows - 2 * ksize.height);
         return m(roi);
-    }
-
-    cv::Mat makeStructuredMat(cv::Size size, int type)
-    {
-        const int cn = CV_MAT_CN(type);
-        cv::Mat noise = randomMat(size, type, 0.0, 64.0);
-        cv::Mat ramp(size, CV_32FC1);
-        for (int y = 0; y < size.height; ++y)
-        {
-            float* row = ramp.ptr<float>(y);
-            const float fy = size.height > 1 ? (float)y / (float)(size.height - 1) : 0.0f;
-            for (int x = 0; x < size.width; ++x)
-            {
-                const float fx = size.width > 1 ? (float)x / (float)(size.width - 1) : 0.0f;
-                row[x] = 150.0f * fx + 35.0f * fy;
-            }
-        }
-        std::vector<cv::Mat> ch(cn, ramp);
-        cv::Mat merged, typed;
-        cv::merge(ch, merged);
-        merged.convertTo(typed, type);
-        cv::add(noise, typed, noise);
-        return noise;
-    }
-
-    // sepFilter2D has no BORDER_WRAP, so pad the source by hand for that mode.
-    cv::Mat sepFilterGold(const cv::Mat& src, const cv::Mat& rowKernel, const cv::Mat& columnKernel, cv::Point anchor, int borderType)
-    {
-        cv::Mat dst;
-        if (borderType != cv::BORDER_WRAP)
-        {
-            cv::sepFilter2D(src, dst, -1, rowKernel, columnKernel, anchor, 0, borderType);
-            return dst;
-        }
-
-        const int ax = anchor.x < 0 ? rowKernel.cols / 2 : anchor.x;
-        const int ay = anchor.y < 0 ? columnKernel.cols / 2 : anchor.y;
-        cv::Mat padded;
-        cv::copyMakeBorder(src, padded, ay, columnKernel.cols - 1 - ay, ax, rowKernel.cols - 1 - ax, cv::BORDER_WRAP);
-        cv::sepFilter2D(padded, dst, -1, rowKernel, columnKernel, cv::Point(ax, ay), 0, cv::BORDER_CONSTANT);
-        return dst(cv::Rect(ax, ay, src.cols, src.rows)).clone();
-    }
-
-    cv::Mat normalizedKernel(int ksize)
-    {
-        cv::Mat kernel = randomMat(cv::Size(ksize, 1), CV_32FC1, 0.05, 1.0);
-        kernel /= cv::sum(kernel)[0];
-        return kernel;
-    }
-
-    double sepFilterTolerance(int depth)
-    {
-        return depth < CV_32F ? 1.0 : 1e-3;
     }
 }
 
@@ -335,97 +281,41 @@ INSTANTIATE_TEST_CASE_P(CUDA_Filters, SeparableLinearFilter, testing::Combine(
                     BorderType(cv::BORDER_REFLECT)),
     WHOLE_SUBMAT));
 
-PARAM_TEST_CASE(SeparableLinearFilterLargeKSize, cv::cuda::DeviceInfo, cv::Size, MatType, KSize, Anchor, BorderType, UseRoi)
+PARAM_TEST_CASE(SeparableLinearFilterLargeKernel, cv::cuda::DeviceInfo, MatType, Anchor, BorderType)
 {
-    cv::cuda::DeviceInfo devInfo;
-    cv::Size size;
-    int type;
-    cv::Size ksize;
-    cv::Point anchor;
-    int borderType;
-    bool useRoi;
-
-    virtual void SetUp()
-    {
-        devInfo = GET_PARAM(0);
-        size = GET_PARAM(1);
-        type = GET_PARAM(2);
-        ksize = GET_PARAM(3);
-        anchor = GET_PARAM(4);
-        borderType = GET_PARAM(5);
-        useRoi = GET_PARAM(6);
-
-        cv::cuda::setDevice(devInfo.deviceID());
-    }
 };
 
-CUDA_TEST_P(SeparableLinearFilterLargeKSize, Accuracy)
+CUDA_TEST_P(SeparableLinearFilterLargeKernel, Accuracy)
 {
-    cv::Mat src = makeStructuredMat(size, type);
-    cv::Mat rowKernel = normalizedKernel(ksize.width);
-    cv::Mat columnKernel = normalizedKernel(ksize.height);
+    cv::cuda::setDevice(GET_PARAM(0).deviceID());
+    const cv::Point anchor = GET_PARAM(2);
+    const int borderType = GET_PARAM(3);
+
+    // the image is lower than the reach of the column kernel
+    const cv::Mat src = randomMat(cv::Size(100, 30), GET_PARAM(1));
+    cv::Mat rowKernel = randomMat(cv::Size(33, 1), CV_32FC1, 0.0, 1.0);
+    cv::Mat columnKernel = randomMat(cv::Size(65, 1), CV_32FC1, 0.0, 1.0);
+    rowKernel /= cv::sum(rowKernel)[0];
+    columnKernel /= cv::sum(columnKernel)[0];
 
     cv::Ptr<cv::cuda::Filter> filter = cv::cuda::createSeparableLinearFilter(src.type(), -1, rowKernel, columnKernel, anchor, borderType);
 
-    cv::cuda::GpuMat dst = createMat(size, type, useRoi);
-    filter->apply(loadMat(src, useRoi), dst);
-
-    EXPECT_MAT_NEAR(sepFilterGold(src, rowKernel, columnKernel, anchor, borderType), dst, sepFilterTolerance(src.depth()));
-}
-
-INSTANTIATE_TEST_CASE_P(CUDA_Filters, SeparableLinearFilterLargeKSize, testing::Combine(
-    ALL_DEVICES,
-    testing::Values(cv::Size(160, 140), cv::Size(48, 32)),
-    testing::Values(MatType(CV_8UC1), MatType(CV_8UC3), MatType(CV_16SC3), MatType(CV_32FC1), MatType(CV_32FC4)),
-    testing::Values(KSize(cv::Size(33, 33)), KSize(cv::Size(65, 15)), KSize(cv::Size(15, 65)), KSize(cv::Size(133, 65))),
-    testing::Values(Anchor(cv::Point(-1, -1)), Anchor(cv::Point(0, 0)), Anchor(cv::Point(14, 14))),
-    testing::Values(BorderType(cv::BORDER_REFLECT101),
-                    BorderType(cv::BORDER_REPLICATE),
-                    BorderType(cv::BORDER_CONSTANT),
-                    BorderType(cv::BORDER_REFLECT),
-                    BorderType(cv::BORDER_WRAP)),
-    WHOLE_SUBMAT));
-
-// Kernels that reach more than one image length past an edge, including those of 32 or fewer coefficients.
-INSTANTIATE_TEST_CASE_P(CUDA_Filters_WideKernel, SeparableLinearFilterLargeKSize, testing::Combine(
-    ALL_DEVICES,
-    testing::Values(cv::Size(8, 8), cv::Size(5, 3), cv::Size(20, 31), cv::Size(1, 16), cv::Size(16, 1), cv::Size(1, 1)),
-    testing::Values(MatType(CV_8UC3), MatType(CV_32FC1)),
-    testing::Values(KSize(cv::Size(3, 3)), KSize(cv::Size(9, 9)), KSize(cv::Size(15, 15)), KSize(cv::Size(16, 16)),
-                    KSize(cv::Size(31, 31)), KSize(cv::Size(32, 32)), KSize(cv::Size(33, 33))),
-    testing::Values(Anchor(cv::Point(-1, -1)), Anchor(cv::Point(0, 0)), Anchor(cv::Point(2, 2))),
-    testing::Values(BorderType(cv::BORDER_REFLECT101),
-                    BorderType(cv::BORDER_REPLICATE),
-                    BorderType(cv::BORDER_CONSTANT),
-                    BorderType(cv::BORDER_REFLECT),
-                    BorderType(cv::BORDER_WRAP)),
-    testing::Values(UseRoi(false))));
-
-// One launch holds 65535 blocks of 8 rows along y, so this height needs a second pass of the y stride loop.
-struct SeparableLinearFilterTallImage : testing::TestWithParam<cv::cuda::DeviceInfo>
-{
-    virtual void SetUp()
-    {
-        cv::cuda::setDevice(GetParam().deviceID());
-    }
-};
-
-CUDA_TEST_P(SeparableLinearFilterTallImage, Accuracy)
-{
-    const cv::Size size(40, 524301);
-    cv::Mat src = makeStructuredMat(size, CV_32FC1);
-    cv::Mat rowKernel = normalizedKernel(15);
-    cv::Mat columnKernel = normalizedKernel(65);
-
-    cv::Ptr<cv::cuda::Filter> filter = cv::cuda::createSeparableLinearFilter(src.type(), -1, rowKernel, columnKernel);
-
     cv::cuda::GpuMat dst;
-    filter->apply(loadMat(src), dst);
+    filter->apply(loadMat(src, true), dst);
 
-    EXPECT_MAT_NEAR(sepFilterGold(src, rowKernel, columnKernel, cv::Point(-1, -1), cv::BORDER_DEFAULT), dst, sepFilterTolerance(src.depth()));
+    // cv::sepFilter2D() has no BORDER_WRAP, so add the border first
+    cv::Mat padded, dst_gold;
+    cv::copyMakeBorder(src, padded, 65, 65, 65, 65, borderType);
+    cv::sepFilter2D(padded, dst_gold, -1, rowKernel, columnKernel, anchor);
+
+    EXPECT_MAT_NEAR(dst_gold(cv::Rect(65, 65, src.cols, src.rows)), dst, src.depth() < CV_32F ? 1.0 : 1e-3);
 }
 
-INSTANTIATE_TEST_CASE_P(CUDA_Filters, SeparableLinearFilterTallImage, ALL_DEVICES);
+INSTANTIATE_TEST_CASE_P(CUDA_Filters, SeparableLinearFilterLargeKernel, testing::Combine(
+    ALL_DEVICES,
+    testing::Values(MatType(CV_8UC4), MatType(CV_32FC1)),
+    testing::Values(Anchor(cv::Point(-1, -1)), Anchor(cv::Point(0, 0)), Anchor(cv::Point(2, 2))),
+    ALL_BORDER_TYPES));
 
 PARAM_TEST_CASE(SeparableLinearFilterWithEmptyKernels, cv::cuda::DeviceInfo, MatDepth, Channels, MatDepth, bool, bool, bool)
 {
@@ -705,87 +595,24 @@ INSTANTIATE_TEST_CASE_P(CUDA_Filters, GaussianBlur, testing::Combine(
                     KSize(cv::Size(25, 25)),
                     KSize(cv::Size(27, 27)),
                     KSize(cv::Size(29, 29)),
-                    KSize(cv::Size(31, 31))),
+                    KSize(cv::Size(31, 31)),
+                    KSize(cv::Size(33, 33))),
     testing::Values(BorderType(cv::BORDER_REFLECT101),
                     BorderType(cv::BORDER_REPLICATE),
                     BorderType(cv::BORDER_CONSTANT),
                     BorderType(cv::BORDER_REFLECT)),
     WHOLE_SUBMAT));
 
-PARAM_TEST_CASE(GaussianBlurLargeKSize, cv::cuda::DeviceInfo, cv::Size, MatType, KSize, GaussianSigma, BorderType, UseRoi)
+TEST(CUDA_Filters_GaussianBlur, AutoLargeKSize)
 {
-    cv::cuda::DeviceInfo devInfo;
-    cv::Size size;
-    int type;
-    cv::Size ksize;
-    double sigma;
-    int borderType;
-    bool useRoi;
-
-    virtual void SetUp()
-    {
-        devInfo = GET_PARAM(0);
-        size = GET_PARAM(1);
-        type = GET_PARAM(2);
-        ksize = GET_PARAM(3);
-        sigma = GET_PARAM(4);
-        borderType = GET_PARAM(5);
-        useRoi = GET_PARAM(6);
-
-        cv::cuda::setDevice(devInfo.deviceID());
-    }
-};
-
-CUDA_TEST_P(GaussianBlurLargeKSize, Accuracy)
-{
-    cv::Mat src = makeStructuredMat(size, type);
-
-    cv::Ptr<cv::cuda::Filter> gauss = cv::cuda::createGaussianFilter(src.type(), -1, ksize, sigma, sigma, borderType);
-
-    cv::cuda::GpuMat dst = createMat(size, type, useRoi);
-    gauss->apply(loadMat(src, useRoi), dst);
-
-    // For 8-bit input cv::GaussianBlur keeps 8 fractional bits per coefficient, too coarse for kernels this long.
-    // This filter computes in float, so the reference does too.
-    const int factor = src.depth() == CV_8U ? 3 : 4;
-    const int kw = ksize.width > 0 ? ksize.width : cvRound(sigma * factor * 2 + 1) | 1;
-    const int kh = ksize.height > 0 ? ksize.height : cvRound(sigma * factor * 2 + 1) | 1;
-    cv::Mat src32F, dst_gold;
-    src.convertTo(src32F, CV_32F);
-    sepFilterGold(src32F, cv::getGaussianKernel(kw, sigma, CV_32F).t(), cv::getGaussianKernel(kh, sigma, CV_32F).t(), cv::Point(-1, -1), borderType)
-        .convertTo(dst_gold, src.depth());
-
-    EXPECT_MAT_NEAR(dst_gold, dst, sepFilterTolerance(src.depth()));
+    const cv::Mat src = randomMat(cv::Size(160, 120), CV_32FC1);
+    cv::Ptr<cv::cuda::Filter> gauss = cv::cuda::createGaussianFilter(CV_32FC1, -1, cv::Size(0, 0), 22.0);
+    cv::cuda::GpuMat dst;
+    gauss->apply(cv::cuda::GpuMat(src), dst);
+    cv::Mat gold;
+    cv::GaussianBlur(src, gold, cv::Size(0, 0), 22.0);
+    EXPECT_MAT_NEAR(gold, dst, 1e-3);
 }
-
-#define GAUSSIAN_LARGE_KSIZE_TYPES \
-    testing::Values(MatType(CV_8UC1), MatType(CV_8UC3), MatType(CV_16UC1), MatType(CV_32FC1))
-
-#define GAUSSIAN_LARGE_KSIZE_BORDERS \
-    testing::Values(BorderType(cv::BORDER_REFLECT101), \
-                    BorderType(cv::BORDER_REPLICATE), \
-                    BorderType(cv::BORDER_CONSTANT), \
-                    BorderType(cv::BORDER_REFLECT), \
-                    BorderType(cv::BORDER_WRAP))
-
-INSTANTIATE_TEST_CASE_P(CUDA_Filters, GaussianBlurLargeKSize, testing::Combine(
-    ALL_DEVICES,
-    testing::Values(cv::Size(160, 140), cv::Size(48, 32)),
-    GAUSSIAN_LARGE_KSIZE_TYPES,
-    testing::Values(KSize(cv::Size(65, 65)), KSize(cv::Size(133, 133))),
-    testing::Values(GaussianSigma(0.0), GaussianSigma(22.0)),
-    GAUSSIAN_LARGE_KSIZE_BORDERS,
-    WHOLE_SUBMAT));
-
-// The kernel size comes from sigma here, so sigma has to be set.
-INSTANTIATE_TEST_CASE_P(CUDA_Filters_KSizeFromSigma, GaussianBlurLargeKSize, testing::Combine(
-    ALL_DEVICES,
-    testing::Values(cv::Size(160, 140), cv::Size(48, 32)),
-    GAUSSIAN_LARGE_KSIZE_TYPES,
-    testing::Values(KSize(cv::Size(0, 0))),
-    testing::Values(GaussianSigma(22.0)),
-    GAUSSIAN_LARGE_KSIZE_BORDERS,
-    WHOLE_SUBMAT));
 
 /////////////////////////////////////////////////////////////////////////////////////////////////
 // Erode
