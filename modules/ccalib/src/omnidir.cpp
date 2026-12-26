@@ -71,12 +71,6 @@ namespace cv { namespace
         double dxi;
         Matx14d dkp;    // distortion k1,k2,p1,p2
     };
-
-    static Mat getContinuousMat(InputArray arr)
-    {
-        Mat m = arr.getMat();
-        return m.isContinuous() ? m : m.clone();
-    }
 }}
 
 /////////////////////////////////////////////////////////////////////////////
@@ -101,10 +95,8 @@ void cv::omnidir::projectPoints(InputArray objectPoints, OutputArray imagePoints
 
     int n = (int)objectPoints.total();
 
-    Mat rvecMat = getContinuousMat(rvec);
-    Mat tvecMat = getContinuousMat(tvec);
-    Vec3d om = rvecMat.depth() == CV_32F ? (Vec3d)*rvecMat.ptr<Vec3f>() : *rvecMat.ptr<Vec3d>();
-    Vec3d T  = tvecMat.depth() == CV_32F ? (Vec3d)*tvecMat.ptr<Vec3f>() : *tvecMat.ptr<Vec3d>();
+    Vec3d om = rvec.depth() == CV_32F ? (Vec3d)*rvec.getMat().clone().ptr<Vec3f>() : *rvec.getMat().clone().ptr<Vec3d>();
+    Vec3d T  = tvec.depth() == CV_32F ? (Vec3d)*tvec.getMat().clone().ptr<Vec3f>() : *tvec.getMat().clone().ptr<Vec3d>();
 
     Vec2d f,c;
     double s;
@@ -123,32 +115,21 @@ void cv::omnidir::projectPoints(InputArray objectPoints, OutputArray imagePoints
         s = Kc(0,1);
     }
 
-    Mat DMat = getContinuousMat(D);
-    Vec4d kp = DMat.depth() == CV_32F ? (Vec4d)*DMat.ptr<Vec4f>() : *DMat.ptr<Vec4d>();
+    Vec4d kp = D.depth() == CV_32F ? (Vec4d)*D.getMat().clone().ptr<Vec4f>() : *D.getMat().clone().ptr<Vec4d>();
     //Vec<double, 4> kp= (Vec<double,4>)*D.getMat().ptr<Vec<double,4> >();
 
-    Mat objMat = getContinuousMat(objectPoints);
-    Mat imgOut = imagePoints.getMat();
-    Mat imgBuf = imgOut.isContinuous() ? imgOut : Mat(imgOut.size(), imgOut.type());
-
-    const Vec3d* Xw_alld = objMat.ptr<Vec3d>();
-    const Vec3f* Xw_allf = objMat.ptr<Vec3f>();
-    Vec2d* xpd = imgBuf.ptr<Vec2d>();
-    Vec2f* xpf = imgBuf.ptr<Vec2f>();
+    Mat objPts = objectPoints.getMat(), imgPts = imagePoints.getMat();
 
     Matx33d R;
     Matx<double, 3, 9> dRdom;
     Rodrigues(om, R, dRdom);
 
-    Mat jacOut, jacBuf;
-    JacobianRow *Jn = 0;
+    Mat jac;
     if (jacobian.needed())
     {
         int nvars = 2+2+1+4+3+3+1; // f,c,s,kp,om,T,xi
         jacobian.create(2*int(n), nvars, CV_64F);
-        jacOut = jacobian.getMat();
-        jacBuf = jacOut.isContinuous() ? jacOut : Mat(jacOut.size(), jacOut.type());
-        Jn = jacBuf.ptr<JacobianRow>(0);
+        jac = jacobian.getMat();
     }
 
     double k1=kp[0],k2=kp[1];
@@ -157,7 +138,7 @@ void cv::omnidir::projectPoints(InputArray objectPoints, OutputArray imagePoints
     for (int i = 0; i < n; i++)
     {
         // convert to camera coordinate
-        Vec3d Xw = objectPoints.depth() == CV_32F ? (Vec3d)Xw_allf[i] : Xw_alld[i];
+        Vec3d Xw = objectPoints.depth() == CV_32F ? (Vec3d)objPts.at<Vec3f>(i) : objPts.at<Vec3d>(i);
 
         Vec3d Xc = (Vec3d)(R*Xw + T);
 
@@ -182,17 +163,16 @@ void cv::omnidir::projectPoints(InputArray objectPoints, OutputArray imagePoints
 
         if (objectPoints.depth() == CV_32F)
         {
-            xpf[i] = final;
+            imgPts.at<Vec2f>(i) = final;
         }
         else
         {
-            xpd[i] = final;
+            imgPts.at<Vec2d>(i) = final;
         }
-        /*xpd[i][0] = f[0]*xd[0]+s*xd[1]+c[0];
-        xpd[i][1] = f[1]*xd[1]+c[1];*/
 
         if (jacobian.needed())
         {
+            JacobianRow Jn[2];
             double dXcdR_a[] = {Xw[0],Xw[1],Xw[2],0,0,0,0,0,0,
                                 0,0,0,Xw[0],Xw[1],Xw[2],0,0,0,
                                 0,0,0,0,0,0,Xw[0],Xw[1],Xw[2]};
@@ -255,14 +235,10 @@ void cv::omnidir::projectPoints(InputArray objectPoints, OutputArray imagePoints
             Jn[1].dc = dxpddc.row(1);
             Jn[0].ds = xd[1];
             Jn[1].ds = 0;
-            Jn += 2;
+            *jac.ptr<JacobianRow>(2*i) = Jn[0];
+            *jac.ptr<JacobianRow>(2*i+1) = Jn[1];
          }
     }
-
-    if (imgBuf.data != imgOut.data)
-        imgBuf.copyTo(imgOut);
-    if (jacobian.needed() && jacBuf.data != jacOut.data)
-        jacBuf.copyTo(jacOut);
 }
 
 /////////////////////////////////////////////////////////////////////////////
@@ -296,8 +272,7 @@ void cv::omnidir::undistortPoints( InputArray distorted, OutputArray undistorted
         s = camMat(0,1);
     }
 
-    Mat DMat = getContinuousMat(D);
-    Vec4d kp = DMat.depth()==CV_32F ? (Vec4d)*DMat.ptr<Vec4f>():(Vec4d)*DMat.ptr<Vec4d>();
+    Vec4d kp = D.depth()==CV_32F ? (Vec4d)*D.getMat().clone().ptr<Vec4f>():(Vec4d)*D.getMat().clone().ptr<Vec4d>();
     Vec2d k = Vec2d(kp[0], kp[1]);
     Vec2d p = Vec2d(kp[2], kp[3]);
 
@@ -315,20 +290,12 @@ void cv::omnidir::undistortPoints( InputArray distorted, OutputArray undistorted
         R.getMat().convertTo(RR, CV_64F);
     }
 
-    Mat distMat = getContinuousMat(distorted);
-    Mat undistOut = undistorted.getMat();
-    Mat undistBuf = undistOut.isContinuous() ? undistOut : Mat(undistOut.size(), undistOut.type());
-
-    const cv::Vec2d *srcd = distMat.ptr<cv::Vec2d>();
-    const cv::Vec2f *srcf = distMat.ptr<cv::Vec2f>();
-
-    cv::Vec2d *dstd = undistBuf.ptr<cv::Vec2d>();
-    cv::Vec2f *dstf = undistBuf.ptr<cv::Vec2f>();
+    Mat src = distorted.getMat(), dst = undistorted.getMat();
 
     int n = (int)distorted.total();
     for (int i = 0; i < n; i++)
     {
-        Vec2d pi = distorted.depth() == CV_32F ? (Vec2d)srcf[i]:(Vec2d)srcd[i];    // image point
+        Vec2d pi = distorted.depth() == CV_32F ? (Vec2d)src.at<Vec2f>(i):src.at<Vec2d>(i);    // image point
         Vec2d pp((pi[0]*f[1]-c[0]*f[1]-s*(pi[1]-c[1]))/(f[0]*f[1]), (pi[1]-c[1])/f[1]); //plane
         Vec2d pu = pp;    // points without distortion
 
@@ -359,16 +326,13 @@ void cv::omnidir::undistortPoints( InputArray distorted, OutputArray undistorted
         Vec3d ppu = Vec3d(Xs[0]/Xs[2], Xs[1]/Xs[2], 1.0);
         if (undistorted.depth() == CV_32F)
         {
-            dstf[i] = Vec2f((float)ppu[0], (float)ppu[1]);
+            dst.at<Vec2f>(i) = Vec2f((float)ppu[0], (float)ppu[1]);
         }
         else if (undistorted.depth() == CV_64F)
         {
-            dstd[i] = Vec2d(ppu[0], ppu[1]);
+            dst.at<Vec2d>(i) = Vec2d(ppu[0], ppu[1]);
         }
     }
-
-    if (undistBuf.data != undistOut.data)
-        undistBuf.copyTo(undistOut);
 }
 
 
@@ -410,10 +374,7 @@ void cv::omnidir::initUndistortRectifyMap(InputArray K, InputArray D, InputArray
 
     Vec4d kp = Vec4d::all(0);
     if (!D.empty())
-    {
-        Mat DMat = getContinuousMat(D);
-        kp = DMat.depth() == CV_32F ? (Vec4d)*DMat.ptr<Vec4f>(): *DMat.ptr<Vec4d>();
-    }
+        kp = D.depth() == CV_32F ? (Vec4d)*D.getMat().clone().ptr<Vec4f>(): *D.getMat().clone().ptr<Vec4d>();
     double _xi = xi.depth() == CV_32F ? (double)*xi.getMat().ptr<float>() : *xi.getMat().ptr<double>();
     Vec2d k = Vec2d(kp[0], kp[1]);
     Vec2d p = Vec2d(kp[2], kp[3]);
