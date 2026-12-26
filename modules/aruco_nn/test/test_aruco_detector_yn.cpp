@@ -286,6 +286,18 @@ TEST(ArucoDetectorYN, gray_input_matches_color)
     det->detectMarkers(gray, cornersGray, idsGray);
 
     EXPECT_EQ(idsColor, idsGray);
+    Mat bgra;
+    cvtColor(canvas, bgra, COLOR_BGR2BGRA);
+    std::vector<Mat> bgraCorners;
+    std::vector<int> bgraIds;
+    det->detectMarkers(bgra, bgraCorners, bgraIds);
+    EXPECT_EQ(idsColor, bgraIds);
+    ASSERT_EQ(cornersColor.size(), bgraCorners.size());
+    for (size_t i = 0; i < bgraCorners.size(); ++i) {
+        EXPECT_EQ(Size(4, 1), bgraCorners[i].size());
+        EXPECT_EQ(CV_32FC2, bgraCorners[i].type());
+        EXPECT_EQ(0, cv::norm(Mat(cornersColor[i]).reshape(2, 1), bgraCorners[i], NORM_INF));
+    }
     ASSERT_EQ(cornersColor.size(), cornersGray.size());
     for (size_t i = 0; i < cornersColor.size(); ++i)
         for (int k = 0; k < 4; ++k)

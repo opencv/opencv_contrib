@@ -2,6 +2,11 @@ set(the_description "Neural ArUco pipeline (YuNet proposals + neural corners/dec
 ocv_define_module(aruco_nn opencv_core opencv_geometry opencv_imgproc opencv_objdetect opencv_dnn
                   WRAP java objc python js)
 
+option(OPENCV_ARUCO_NN_DOWNLOAD_MODELS "Download the three aruco_nn sample models" OFF)
+if(NOT OPENCV_ARUCO_NN_DOWNLOAD_MODELS)
+  return()
+endif()
+
 # Three models are downloaded like other contrib DNN models. Each URL can be
 # overridden (cmake or env) with OPENCV_ARUCO_NN_<STAGE>_URL; tests use the
 # copies shipped in opencv_extra test data.

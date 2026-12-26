@@ -1,44 +1,97 @@
-# Neural ArUco pipeline (`cv::aruco_nn`)
+# Neural ArUco detector (`cv::aruco_nn`)
 
-An optional all-neural ArUco pipeline: a small YuNet model proposes marker
-boxes, a 64x64 heatmap regressor refines the four corners, and a closed-set
-neural decoder produces ids restricted to the caller-declared dictionaries. An
-optional classic `cv::aruco::ArucoDetector` pass over the same proposal ROIs
-(`classicRefine`, default on) merges classic detections and exact classic
-corners back in. The classic `cv::aruco` module and its defaults are untouched.
+`ArucoDetectorYN` uses YuNet proposals, a 64x64 corner heatmap model and a
+decoder that searches only the supplied dictionaries. By default, the classic
+ArUco detector also runs on the proposed regions. Classic corners take priority
+when the two paths find overlapping markers with the same dictionary and ID.
+The module leaves the classic detector and the process thread count unchanged.
 
-## Models (all downloaded by CMake `ocv_download`)
+## Build and models
+
+Use matching OpenCV and opencv_contrib 5.x sources. The module requires
+`core`, `geometry`, `imgproc`, `objdetect` and `dnn`. To build the sample
+and download its models, configure OpenCV with these options.
+
+```sh
+cmake -S opencv -B build -DOPENCV_EXTRA_MODULES_PATH="$PWD/opencv_contrib/modules" \
+  -DBUILD_EXAMPLES=ON -DOPENCV_ARUCO_NN_DOWNLOAD_MODELS=ON
+cmake --build build --config Release --target example_aruco_nn_detect_aruco_yn
+```
+
+Model downloads are disabled by default. When enabled, `ocv_download` checks
+the file hashes and places the models in `build/downloads/aruco_nn`. To use
+mirrors, set `OPENCV_ARUCO_NN_DETECTOR_URL`, `OPENCV_ARUCO_NN_CORNER_URL`
+or `OPENCV_ARUCO_NN_DECODER_URL` in CMake or the environment. Each value
+must be a complete URL to the corresponding file.
 
 | Stage | File | Size |
 |---|---|---:|
-| proposal | `aruco_yunet_w32.onnx` | 122,747 B |
-| corners | `aruco_corner_hm_int8.onnx` | 656,965 B |
-| decoder | `aruco_decoder_md64.onnx` | 1,040,106 B |
-
-`OPENCV_ARUCO_NN_DETECTOR_URL`, `OPENCV_ARUCO_NN_CORNER_URL` and
-`OPENCV_ARUCO_NN_DECODER_URL` (cmake or env) point to mirrors; tests use the
-copies in `opencv_extra` test data (`cv/dnn/onnx/models/`).
-
-## Measured (100 images per set, 8 threads, `cv::dnn` CPU, classicRefine on)
-
-| Set | Hit (id + mean corner error <= 10 px) | Extra/img | p50 |
-|---|---:|---:|---:|
-| Liu4K (4618x3464) | 0.829 | 0.15 | 54.2 ms |
-| G+ArUco held-out (3840x2160) | 1.000 | 0.00 | 24.9 ms |
-| FlyingArUco v2 test (640x360) | 0.948 | 0.01 | 21.7 ms |
-
-Latency scales with the OpenCV thread count (~3x from 1 to 8 threads); on one or
-two threads the classic detector is faster.
+| Proposal | `aruco_yunet_w32.onnx` | 122,747 B |
+| Corners | `aruco_corner_hm_int8.onnx` | 656,965 B |
+| Decoder | `aruco_decoder_md64.onnx` | 1,040,106 B |
 
 ## Usage
 
 ```cpp
-auto detector = cv::aruco_nn::ArucoDetectorYN::create(
-    "aruco_yunet_w32.onnx", "aruco_corner_hm_int8.onnx",
-    "aruco_decoder_md64.onnx",
-    cv::aruco::getPredefinedDictionary(cv::aruco::DICT_4X4_50));
-detector->detectMarkers(image, corners, ids);
+#include <opencv2/aruco_nn.hpp>
+
+void detect(const cv::Mat& image, const cv::String& modelDir)
+{
+    auto detector = cv::aruco_nn::ArucoDetectorYN::create(
+        modelDir + "/aruco_yunet_w32.onnx", modelDir + "/aruco_corner_hm_int8.onnx",
+        modelDir + "/aruco_decoder_md64.onnx",
+        cv::aruco::getPredefinedDictionary(cv::aruco::DICT_4X4_50));
+    std::vector<std::vector<cv::Point2f>> corners;
+    std::vector<int> ids;
+    detector->detectMarkers(image, corners, ids);
+}
 ```
+
+```python
+from pathlib import Path
+import cv2 as cv
+
+models = Path("build/downloads/aruco_nn")
+params = cv.aruco_nn.ArucoNNParams()
+detector = cv.aruco_nn.ArucoDetectorYN.create(
+    str(models / "aruco_yunet_w32.onnx"), str(models / "aruco_corner_hm_int8.onnx"),
+    str(models / "aruco_decoder_md64.onnx"),
+    cv.aruco.getPredefinedDictionary(cv.aruco.DICT_4X4_50), params)
+corners, ids, rejected = detector.detectMarkers(cv.imread("markers.png"))
+```
+
+Reuse a detector across frames. Use a separate instance for each concurrent
+worker. Input can be 8-bit gray, BGR or BGRA. The first corner is the marker's
+canonical top-left after decoding its rotation. Use `detectMarkersMultiDict`
+to search all dictionaries and obtain dictionary indices. The other detection
+methods search only the first dictionary.
+
+The neural path samples a one-cell border and binary grids of sizes 4 through
+7. It ranks grid sizes with the network and searches the top three sizes
+among those four, then compares sampled cells against rotated codewords.
+An exact bit match is required for 4x4 and 5x5 by default. The confidence
+values from the two paths have different meanings. A neural hit reports one
+minus normalized Hamming distance. A classic hit reports the proposal score.
+
+- Set `classicRefine=false` to use only the neural path.
+- With classic refinement enabled, `skipResolvedProposals=true` skips neural
+  decoding when a crop contains a single accepted classic detection and its
+  bounding box has IoU greater than 0.5 with the proposal. This can suppress
+  conflicting neural IDs. The default is false.
+- The corner model uses dynamic quantization. Mixed batches retain all crops
+  so the quantization range stays the same. Only fully resolved batches skip
+  corner inference.
+
+## Verification
+
+Set `OPENCV_TEST_DATA_PATH` to the `testdata` directory in an opencv_extra
+checkout containing the three files under `cv/dnn/onnx/models/`. The build
+downloads and the test data are separate. Run `opencv_test_aruco_nn` and
+`opencv_perf_aruco_nn`. Check for skipped tests if the models are missing.
+The perf suite exercises both settings of `skipResolvedProposals` on 1080p
+and 4K canvases. For a headless sample run, pass `--no-display` along with
+`--image=...`, `--detector-model=...`, `--corner-model=...` and
+`--decoder-model=...`.
 
 ## Licensing
 

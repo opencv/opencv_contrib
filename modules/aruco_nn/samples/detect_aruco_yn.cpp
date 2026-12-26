@@ -31,6 +31,7 @@ int main(int argc, char** argv)
         "{corner-model   |      | path to the 64x64 corner ONNX model }"
         "{decoder-model  |      | path to the closed-set decoder ONNX model }"
         "{image          |      | path to the input image }"
+        "{no-display     |      | print detections without opening a window }"
         "{dictionary     |DICT_4X4_50| marker dictionary }";
 
     CommandLineParser parser(argc, argv, keys);
@@ -65,6 +66,11 @@ int main(int argc, char** argv)
     //! [detect_aruco_yn]
 
     std::cout << "detected " << ids.size() << " markers" << std::endl;
+    if (parser.has("no-display")) {
+        for (size_t i = 0; i < ids.size(); ++i)
+            std::cout << "id " << ids[i] << " " << Mat(corners[i]) << std::endl;
+        return 0;
+    }
     drawDetectedMarkers(image, corners, ids);
     imshow("ArucoDetectorYN", image);
     waitKey();
