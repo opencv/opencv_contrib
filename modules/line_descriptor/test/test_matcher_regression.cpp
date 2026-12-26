@@ -577,4 +577,71 @@ TEST( BinaryDescriptor_Matcher, regression)
   test.safe_run();
 }
 
+// https://github.com/opencv/opencv_contrib/issues/4293
+// https://github.com/opencv/opencv_contrib/issues/4304
+TEST( BinaryDescriptor_Matcher, growing_dataset )
+{
+  Mat query( 40, 32, CV_8UC1 );
+  theRNG().fill( query, RNG::UNIFORM, 0, 256 );
+  const Mat first = query.rowRange( 0, 3 );
+  BinaryDescriptorMatcher matcher;
+  std::vector<DMatch> matches;
+  std::vector<std::vector<DMatch> > lists[3];
+
+  // no descriptors
+  matcher.match( query, matches );
+  matcher.knnMatch( query, lists[0], 5 );
+  matcher.radiusMatch( query, lists[0], 256.f );
+  EXPECT_TRUE( matches.empty() );
+  EXPECT_TRUE( lists[0].empty() );
+
+  // fewer descriptors than requested neighbours
+  matcher.add( std::vector<Mat>( 1, first ) );
+  matcher.train();
+  matcher.radiusMatch( query, lists[0], 256.f );
+  matcher.knnMatch( query, lists[1], 5 );
+  matcher.knnMatch( query, first, lists[2], 5 );
+  for ( int i = 0; i < 3; i++ )
+  {
+    ASSERT_EQ( 40u, lists[i].size() );
+    for ( int j = 0; j < 40; j++ )
+      EXPECT_EQ( 3u, lists[i][j].size() );
+  }
+
+  // two more images, the first of them without descriptors
+  std::vector<Mat> images( 2 );
+  images[1] = query.rowRange( 3, 40 );
+  matcher.add( images );
+  matcher.match( query, matches );
+  ASSERT_EQ( 40u, matches.size() );
+  for ( int i = 0; i < 40; i++ )
+  {
+    EXPECT_EQ( i, matches[i].trainIdx );
+    EXPECT_EQ( i < 3 ? 0 : 2, matches[i].imgIdx );
+    EXPECT_EQ( 0.f, matches[i].distance );
+  }
+}
+
+TEST( BinaryDescriptor_Matcher, invalid_arguments )
+{
+  Mat query( 40, 32, CV_8UC1 );
+  theRNG().fill( query, RNG::UNIFORM, 0, 256 );
+  BinaryDescriptorMatcher matcher;
+  std::vector<DMatch> matches;
+  std::vector<std::vector<DMatch> > lists;
+
+  const Mat shortMask = Mat::ones( 5, 1, CV_8UC1 );
+  matcher.match( query, query, matches, shortMask );
+  matcher.radiusMatch( query, query, lists, 256.f, shortMask );
+  EXPECT_TRUE( matches.empty() );
+  EXPECT_TRUE( lists.empty() );
+
+  EXPECT_THROW( matcher.knnMatch( query, lists, 0 ), cv::Exception );
+  EXPECT_THROW( matcher.knnMatch( query, query, lists, 0 ), cv::Exception );
+
+  const Mat narrow = query.colRange( 0, 16 );
+  EXPECT_THROW( matcher.match( narrow, query, matches ), cv::Exception );
+  EXPECT_THROW( matcher.match( query, narrow, matches ), cv::Exception );
+}
+
 }} // namespace

@@ -1105,8 +1105,7 @@ void add( const std::vector<Mat>& descriptors );
 
 /** @brief Update dataset by inserting into it all descriptors that were stored locally by *add* function.
 
-@note Every time this function is invoked, current dataset is deleted and locally stored descriptors
-are inserted into dataset. The locally stored copy of just inserted descriptors is then removed.
+@note If descriptors were added since the last call, the dataset is built again from all of them, old and new.
  */
 void train();
 
@@ -1329,7 +1328,7 @@ void query( UINT32 * results, UINT32* numres/*, qstat *stats*/, UINT8 *q, UINT64
 /** retrieve Hamming distances */
 void checkKDistances( UINT32 * numres, int k, std::vector<int>& k_distances, int row, int string_length ) const;
 
-/** matrix to store new descriptors */
+/** matrix to store all added descriptors */
 Mat descriptorsMat;
 
 /** map storing where each bunch of descriptors benins in DS */
