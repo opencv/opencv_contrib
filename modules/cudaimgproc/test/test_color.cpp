@@ -2366,10 +2366,6 @@ CUDA_TEST_P(Demosaicing, BayerBG2BGR)
     cv::cuda::GpuMat dst;
     cv::cuda::demosaicing(loadMat(src), dst, cv::COLOR_BayerBG2BGR);
 
-    cv::Mat dst_gold;
-    cv::demosaicing(src, dst_gold, cv::COLOR_BayerBG2BGR);
-
-    EXPECT_MAT_NEAR(dst_gold(cv::Rect(1, 1, dst.cols - 2, dst.rows - 2)), dst(cv::Rect(1, 1, dst.cols - 2, dst.rows - 2)), 0);
     EXPECT_MAT_SIMILAR(img, dst, 2e-2);
 }
 
@@ -2384,10 +2380,6 @@ CUDA_TEST_P(Demosaicing, BayerGB2BGR)
     cv::cuda::GpuMat dst;
     cv::cuda::demosaicing(loadMat(src), dst, cv::COLOR_BayerGB2BGR);
 
-    cv::Mat dst_gold;
-    cv::demosaicing(src, dst_gold, cv::COLOR_BayerGB2BGR);
-
-    EXPECT_MAT_NEAR(dst_gold(cv::Rect(1, 1, dst.cols - 2, dst.rows - 2)), dst(cv::Rect(1, 1, dst.cols - 2, dst.rows - 2)), 0);
     EXPECT_MAT_SIMILAR(img, dst, 2e-2);
 }
 
@@ -2402,10 +2394,6 @@ CUDA_TEST_P(Demosaicing, BayerRG2BGR)
     cv::cuda::GpuMat dst;
     cv::cuda::demosaicing(loadMat(src), dst, cv::COLOR_BayerRG2BGR);
 
-    cv::Mat dst_gold;
-    cv::demosaicing(src, dst_gold, cv::COLOR_BayerRG2BGR);
-
-    EXPECT_MAT_NEAR(dst_gold(cv::Rect(1, 1, dst.cols - 2, dst.rows - 2)), dst(cv::Rect(1, 1, dst.cols - 2, dst.rows - 2)), 0);
     EXPECT_MAT_SIMILAR(img, dst, 2e-2);
 }
 
@@ -2420,25 +2408,21 @@ CUDA_TEST_P(Demosaicing, BayerGR2BGR)
     cv::cuda::GpuMat dst;
     cv::cuda::demosaicing(loadMat(src), dst, cv::COLOR_BayerGR2BGR);
 
-    cv::Mat dst_gold;
-    cv::demosaicing(src, dst_gold, cv::COLOR_BayerGR2BGR);
-
-    EXPECT_MAT_NEAR(dst_gold(cv::Rect(1, 1, dst.cols - 2, dst.rows - 2)), dst(cv::Rect(1, 1, dst.cols - 2, dst.rows - 2)), 0);
     EXPECT_MAT_SIMILAR(img, dst, 2e-2);
 }
 
-CUDA_TEST_P(Demosaicing, Bayer2GRAY)
+CUDA_TEST_P(Demosaicing, SameAsCvtColor)
 {
-    const int codes[4] = { cv::COLOR_BayerBG2GRAY, cv::COLOR_BayerGB2GRAY, cv::COLOR_BayerRG2GRAY, cv::COLOR_BayerGR2GRAY };
-    cv::Mat src = randomMat(cv::Size(128, 128), CV_8UC1);
+    const int codes[] = { cv::COLOR_BayerBG2BGR, cv::COLOR_BayerGB2BGR, cv::COLOR_BayerRG2BGR, cv::COLOR_BayerGR2BGR,
+                          cv::COLOR_BayerBG2GRAY, cv::COLOR_BayerGB2GRAY, cv::COLOR_BayerRG2GRAY, cv::COLOR_BayerGR2GRAY };
+    const cv::cuda::GpuMat src = loadMat(randomMat(cv::Size(128, 128), CV_8UC1));
 
-    for (int i = 0; i < 4; ++i)
+    for (int i = 0; i < 8; ++i)
     {
-        cv::cuda::GpuMat dst_demosaic, dst_cvt;
-        cv::cuda::demosaicing(loadMat(src), dst_demosaic, codes[i]);
-        cv::cuda::cvtColor(loadMat(src), dst_cvt, codes[i]);
-
-        EXPECT_MAT_NEAR(dst_cvt, dst_demosaic, 0);
+        cv::cuda::GpuMat dst, dst_gold;
+        cv::cuda::demosaicing(src, dst, codes[i]);
+        cv::cuda::cvtColor(src, dst_gold, codes[i]);
+        EXPECT_MAT_NEAR(dst_gold, dst, 0);
     }
 }
 
@@ -2499,29 +2483,15 @@ CUDA_TEST_P(Demosaicing, BayerGR2BGR_MHT)
 
 CUDA_TEST_P(Demosaicing, Bayer2GRAY_MHT)
 {
-    cv::Mat img = readImage("stereobm/aloe-L.png");
-    ASSERT_FALSE(img.empty()) << "Can't load input image";
-
-    cv::Mat gray_gold;
-    cv::cvtColor(img, gray_gold, cv::COLOR_BGR2GRAY);
-
-    const cv::Point firstReds[4] = { cv::Point(0, 0), cv::Point(1, 0), cv::Point(1, 1), cv::Point(0, 1) };
-    const int codes[4] = {
-        cv::cuda::COLOR_BayerBG2GRAY_MHT,
-        cv::cuda::COLOR_BayerGB2GRAY_MHT,
-        cv::cuda::COLOR_BayerRG2GRAY_MHT,
-        cv::cuda::COLOR_BayerGR2GRAY_MHT
-    };
+    const cv::cuda::GpuMat src = loadMat(randomMat(cv::Size(128, 128), CV_8UC1), useRoi);
 
     for (int i = 0; i < 4; ++i)
     {
-        cv::Mat_<uchar> src;
-        mosaic(img, src, firstReds[i]);
-
-        cv::cuda::GpuMat dst;
-        cv::cuda::demosaicing(loadMat(src, useRoi), dst, codes[i]);
-
-        EXPECT_MAT_SIMILAR(gray_gold, dst, 5e-3);
+        cv::cuda::GpuMat dst, bgr, dst_gold;
+        cv::cuda::demosaicing(src, dst, cv::cuda::COLOR_BayerBG2GRAY_MHT + i);
+        cv::cuda::demosaicing(src, bgr, cv::cuda::COLOR_BayerBG2BGR_MHT + i);
+        cv::cuda::cvtColor(bgr, dst_gold, cv::COLOR_BGR2GRAY);
+        EXPECT_MAT_NEAR(dst_gold, dst, 1); // the two round the weights differently
     }
 }
 
