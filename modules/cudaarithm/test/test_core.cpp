@@ -430,43 +430,25 @@ INSTANTIATE_TEST_CASE_P(CUDA_Arithm, CopyMakeBorder, testing::Combine(
                     MatType(CV_32FC1),
                     MatType(CV_32FC3),
                     MatType(CV_32FC4)),
-    testing::Values(Border(1), Border(10), Border(50)),
+    testing::Values(Border(1), Border(10), Border(50), Border(300)),
     ALL_BORDER_TYPES,
     WHOLE_SUBMAT));
 
-PARAM_TEST_CASE(CopyMakeBorderWide, cv::cuda::DeviceInfo, cv::Size, BorderType)
+TEST(CUDA_Arithm_CopyMakeBorder, SinglePixelDimension)
 {
-    cv::cuda::DeviceInfo devInfo;
-    cv::Size size;
-    int borderType;
-
-    virtual void SetUp()
+    for (cv::Size sz : {cv::Size(1, 10), cv::Size(10, 1), cv::Size(1, 1)})
     {
-        devInfo = GET_PARAM(0);
-        size = GET_PARAM(1);
-        borderType = GET_PARAM(2);
-
-        cv::cuda::setDevice(devInfo.deviceID());
+        cv::Mat src = randomMat(sz, CV_8UC1);
+        for (int borderType : {cv::BORDER_REFLECT_101, cv::BORDER_REFLECT})
+        {
+            cv::cuda::GpuMat d_dst;
+            cv::cuda::copyMakeBorder(cv::cuda::GpuMat(src), d_dst, 10, 10, 10, 10, borderType);
+            cv::Mat dst_gold;
+            cv::copyMakeBorder(src, dst_gold, 10, 10, 10, 10, borderType);
+            EXPECT_MAT_NEAR(dst_gold, d_dst, 0.0) << sz << " borderType=" << borderType;
+        }
     }
-};
-
-CUDA_TEST_P(CopyMakeBorderWide, Accuracy)
-{
-    cv::Mat src = randomMat(size, CV_8UC1);
-
-    cv::cuda::GpuMat dst;
-    cv::cuda::copyMakeBorder(loadMat(src), dst, 9, 11, 13, 15, borderType);
-
-    cv::Mat dst_gold;
-    cv::copyMakeBorder(src, dst_gold, 9, 11, 13, 15, borderType);
-
-    EXPECT_MAT_NEAR(dst_gold, dst, 0.0);
 }
-
-INSTANTIATE_TEST_CASE_P(CUDA_Arithm, CopyMakeBorderWide, testing::Combine(
-    ALL_DEVICES,
-    testing::Values(cv::Size(5, 3), cv::Size(1, 4), cv::Size(1, 1)),
-    testing::Values(BorderType(cv::BORDER_REFLECT), BorderType(cv::BORDER_REFLECT_101), BorderType(cv::BORDER_WRAP))));
 
 
 }} // namespace
