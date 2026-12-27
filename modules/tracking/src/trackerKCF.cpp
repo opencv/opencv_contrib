@@ -44,6 +44,7 @@
 #include "opencl_kernels_tracking.hpp"
 #include <complex>
 #include <cmath>
+#include <limits>
 
 namespace cv {
 inline namespace tracking {
@@ -351,7 +352,7 @@ private:
 
       // extract the maximum response
       minMaxLoc( response, &minVal, &maxVal, &minLoc, &maxLoc );
-      if (maxVal < params.detect_thresh)
+      if (!std::isfinite(maxVal) || maxVal < params.detect_thresh)
       {
           return false;
       }
@@ -872,7 +873,15 @@ private:
     float den;
     for(int i=0;i<kf_data.rows;i++){
       for(int j=0;j<kf_data.cols;j++){
-        den=1.0f/(_alphaf_den.at<Vec2f>(i,j)[0]*_alphaf_den.at<Vec2f>(i,j)[0]+_alphaf_den.at<Vec2f>(i,j)[1]*_alphaf_den.at<Vec2f>(i,j)[1]);
+        const Vec2f divisor = _alphaf_den.at<Vec2f>(i,j);
+        const float norm2 = divisor.dot(divisor);
+        // An absent frequency carries no response. Avoid a non-finite reciprocal.
+        if (norm2 <= std::numeric_limits<float>::min())
+        {
+          spec2_data.at<Vec2f>(i,j) = Vec2f(0.f, 0.f);
+          continue;
+        }
+        den = 1.0f / norm2;
         spec2_data.at<Vec2f>(i,j)[0]=
           (spec_data.at<Vec2f>(i,j)[0]*_alphaf_den.at<Vec2f>(i,j)[0]+spec_data.at<Vec2f>(i,j)[1]*_alphaf_den.at<Vec2f>(i,j)[1])*den;
         spec2_data.at<Vec2f>(i,j)[1]=
