@@ -89,6 +89,44 @@ TEST_P(DistanceAndOverlap, Boosting)
   test.run();
 }
 
+TEST(TrackerKCF, stationaryGrayTarget)
+{
+    const Rect target(80, 80, 32, 32);
+    Mat frame(192, 192, CV_8UC1, Scalar(128));
+    frame(target).setTo(138);
+
+    TrackerKCF::Params params;
+    params.desc_npca = params.desc_pca = TrackerKCF::GRAY;
+    params.compressed_size = 1;
+    Ptr<TrackerKCF> tracker = TrackerKCF::create(params);
+    tracker->init(frame, target);
+
+    Rect box;
+    ASSERT_TRUE(tracker->update(frame, box));
+    EXPECT_EQ(target, box);
+    ASSERT_TRUE(tracker->update(frame, box));
+    EXPECT_EQ(target, box);
+}
+
+TEST(TrackerKCF, rejectLowConfidenceGrayTarget)
+{
+    const Rect target(88, 88, 16, 16);
+    Mat frame(192, 192, CV_8UC1, Scalar(128));
+    frame(target).setTo(136);
+
+    TrackerKCF::Params params;
+    params.desc_npca = params.desc_pca = TrackerKCF::GRAY;
+    params.compressed_size = 1;
+    params.detect_thresh = 0.75f;
+    Ptr<TrackerKCF> tracker = TrackerKCF::create(params);
+    tracker->init(frame, target);
+
+    Rect box;
+    ASSERT_TRUE(tracker->update(frame, box));
+    EXPECT_EQ(target, box);
+    EXPECT_FALSE(tracker->update(frame, box));
+}
+
 TEST_P(DistanceAndOverlap, KCF)
 {
   TrackerTest<Tracker, Rect> test(TrackerKCF::create(), dataset, 20, .35f, NoTransform, 5);
