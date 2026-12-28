@@ -465,4 +465,30 @@ TEST(Rgbd_Normals, rejected_window_size)
   EXPECT_THROW(computer.initialize(), cv::Exception);
 }
 
+TEST(Rgbd_Normals, initial_cache_throw_leaves_null_impl)
+{
+  struct TestRgbdNormals : public RgbdNormals
+  {
+    using RgbdNormals::RgbdNormals;
+    void* implPtr() const { return rgbd_normals_impl_; }
+  };
+
+  Mat badK = Mat::zeros(3, 3, CV_32FC2);
+  TestRgbdNormals fresh(48, 64, CV_32F, badK);
+  EXPECT_THROW(fresh.initialize(), cv::Exception);
+  EXPECT_EQ(static_cast<void*>(0), fresh.implPtr());
+
+  Mat goodK = (Mat_<float>(3, 3) << 525.f, 0.f, 32.f, 0.f, 525.f, 24.f, 0.f, 0.f, 1.f);
+  TestRgbdNormals reinit(48, 64, CV_32F, goodK);
+  reinit.initialize();
+  void* initialImpl = reinit.implPtr();
+  ASSERT_NE(static_cast<void*>(0), initialImpl);
+  reinit.setK(badK);
+  EXPECT_THROW(reinit.initialize(), cv::Exception);
+  EXPECT_EQ(initialImpl, reinit.implPtr());
+  reinit.setK(goodK);
+  EXPECT_NO_THROW(reinit.initialize());
+  EXPECT_EQ(initialImpl, reinit.implPtr());
+}
+
 }} // namespace
