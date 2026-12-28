@@ -81,8 +81,8 @@ namespace
         {
             for (int i = 0; i < parts.count; ++i)
             {
-                T& part = parts.ptr[i](y, x * parts.cn[i]);
-                T& channel = image(y, x * image_cn + i);
+                T& part = parts.ptr[i].row(y)[static_cast<size_t>(x) * parts.cn[i]];
+                T& channel = image.row(y)[static_cast<size_t>(x) * image_cn + i];
 
                 if (merge)
                     channel = part;
@@ -175,7 +175,7 @@ namespace
     void mergeImpl(const GpuMat* src, size_t n, cv::OutputArray _dst, Stream& stream)
     {
         CV_Assert( src != 0 );
-        CV_Assert( n > 0 );
+        CV_Assert( n > 0 && n <= CV_CN_MAX );
         CV_Assert( !src[0].empty() );
 
         const int depth = src[0].depth();
@@ -186,10 +186,9 @@ namespace
         {
             CV_Assert( src[i].size() == size );
             CV_Assert( src[i].depth() == depth );
+            CV_Assert( src[i].channels() <= CV_CN_MAX - channels );
             channels += src[i].channels();
         }
-
-        CV_Assert( channels <= CV_CN_MAX );
 
         if (n == 1)
         {
@@ -201,7 +200,7 @@ namespace
         else if (channels > 4 || channels > static_cast<int>(n))
         {
             if (depth == CV_64F && !deviceSupports(NATIVE_DOUBLE))
-                CV_Error(cv::Error::StsNotImplemented, "The device doesn't support double");
+                CV_Error(cv::Error::StsUnsupportedFormat, "The device doesn't support double");
             const copy_channels_t func = copyChannelsFuncs[CV_ELEM_SIZE1(depth) / 2];
             if (func == 0)
                 CV_Error(cv::Error::StsUnsupportedFormat, "Unsupported channel count or data type");
@@ -326,7 +325,7 @@ namespace
         if (channels > 4)
         {
             if (depth == CV_64F && !deviceSupports(NATIVE_DOUBLE))
-                CV_Error(cv::Error::StsNotImplemented, "The device doesn't support double");
+                CV_Error(cv::Error::StsUnsupportedFormat, "The device doesn't support double");
             const copy_channels_t func = copyChannelsFuncs[CV_ELEM_SIZE1(depth) / 2];
             if (func == 0)
                 CV_Error(cv::Error::StsUnsupportedFormat, "Unsupported channel count or data type");
