@@ -219,7 +219,12 @@ INSTANTIATE_TEST_CASE_P(FullSet,InterpolatorTest, Combine(Values(szODD,szVGA), G
 // https://github.com/opencv/opencv_contrib/issues/3097
 TEST(InterpolatorTest, RICReuseInstance)
 {
-    cv::setNumThreads(1); // for bit-exact results
+    struct ScopedNumThreads
+    {
+        int prev;
+        explicit ScopedNumThreads(int n) : prev(cv::getNumThreads()) { cv::setNumThreads(n); }
+        ~ScopedNumThreads() { cv::setNumThreads(prev); }
+    } numThreadsGuard(1); // for bit-exact results
     RNG& rng = theRNG();
     Mat image(120, 160, CV_8UC3);
     rng.fill(image, RNG::UNIFORM, 0, 256);
