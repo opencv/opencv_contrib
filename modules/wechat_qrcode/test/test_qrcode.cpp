@@ -7,6 +7,7 @@
 
 #include "test_precomp.hpp"
 #include "opencv2/objdetect.hpp"
+#include <atomic>
 
 namespace opencv_test {
 namespace {
@@ -470,11 +471,19 @@ TEST(Objdetect_QRCode_bug, issue_3405_multithread) {
     // a blank image goes through every binarizer; the race needs calls that run at the same time
     const Mat blank(32, 32, CV_8UC1, Scalar(128));
     wechat_qrcode::WeChatQRCode detector;
-    setNumThreads(std::max(2, getNumThreads()));
+    struct ScopedNumThreads {
+        int prev;
+        explicit ScopedNumThreads(int n) : prev(getNumThreads()) { setNumThreads(n); }
+        ~ScopedNumThreads() { setNumThreads(prev); }
+    } numThreadsGuard(std::max(2, getNumThreads()));
+    std::atomic<int> nonEmpty(0);
     parallel_for_(Range(0, 16384), [&](const Range& range) {
-        for (int i = range.start; i < range.end; ++i)
-            EXPECT_TRUE(detector.detectAndDecode(blank).empty());
+        for (int i = range.start; i < range.end; ++i) {
+            if (!detector.detectAndDecode(blank).empty())
+                nonEmpty.fetch_add(1, std::memory_order_relaxed);
+        }
     });
+    EXPECT_EQ(0, nonEmpty.load());
 }
 
 }  // namespace
