@@ -5,6 +5,8 @@
 #ifndef OPENCV_CUDAFILTERS_ARBITRARY_KSIZE_HPP
 #define OPENCV_CUDAFILTERS_ARBITRARY_KSIZE_HPP
 
+#include <climits>
+
 #include "opencv2/core/cuda/common.hpp"
 #include "opencv2/core/cuda/saturate_cast.hpp"
 #include "opencv2/core/cuda/vec_math.hpp"
@@ -21,13 +23,23 @@ namespace filter
             return 0;
         if (brd_type == cv::BORDER_REPLICATE)
             return p < 0 ? 0 : len - 1;
-        if (brd_type == cv::BORDER_WRAP)
-            return (p % len + len) % len;
 
-        const int delta = brd_type == cv::BORDER_REFLECT101;
-        const int period = ::max(2 * (len - delta), 1);
-        p = (p % period + period) % period;
-        return p < len ? p : period - 1 + delta - p;
+        const unsigned int ulen = static_cast<unsigned int>(len);
+        const unsigned int delta = brd_type == cv::BORDER_REFLECT101 ? 1u : 0u;
+        const unsigned int m = brd_type == cv::BORDER_WRAP ? ulen : 2u * (ulen - delta);
+        unsigned int r;
+        if (p < 0)
+        {
+            const unsigned int rem = (0u - static_cast<unsigned int>(p)) % m;
+            r = rem == 0u ? 0u : m - rem;
+        }
+        else
+        {
+            r = static_cast<unsigned int>(p) % m;
+        }
+        if (brd_type == cv::BORDER_WRAP)
+            return static_cast<int>(r);
+        return static_cast<int>(r < ulen ? r : m - 1u + delta - r);
     }
 
     // Row filter (ROW) or column filter for any ksize. The filters for ksize <= 32 are faster:
@@ -48,7 +60,7 @@ namespace filter
             const int p0 = (ROW ? x : y) - anchor;
             sum_t sum = VecTraits<sum_t>::all(0);
 
-            if (p0 >= 0 && p0 + ksize <= len)
+            if (p0 >= 0 && ksize <= len - p0)
             {
                 for (int k = 0; k < ksize; ++k)
                     sum = sum + saturate_cast<sum_t>(ROW ? src(y, p0 + k) : src(p0 + k, x)) * kernel[k];
@@ -56,7 +68,7 @@ namespace filter
             else
             {
                 const int k_start = ::min(::max(0, -p0), ksize);
-                const int k_end = ::max(k_start, ::min(ksize, len - p0));
+                const int k_end = (p0 < 0 && len > INT_MAX + p0) ? ksize : ::max(k_start, ::min(ksize, len - p0));
 
                 if (brd_type != cv::BORDER_CONSTANT)
                 {
