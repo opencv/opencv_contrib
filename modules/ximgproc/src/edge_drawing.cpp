@@ -1609,10 +1609,10 @@ void EdgeDrawingImpl::ValidateLineSegments()
     precision = (PRECISION_ANGLE / 180) * CV_PI;
 #undef PRECISION_ANGLE
 
+    int lutSize = std::max(1, std::min(60, (width + height) / 8));
     double logNT = 2.0 * (log10((double)width) + log10((double)height));
-    if (nfa->logNT != logNT) // the table was made for another image size
+    if (nfa->logNT != logNT || nfa->LUTSize != lutSize) // the table was made for another image size
     {
-        int lutSize = (width + height) / 8;
         double prob = 1.0 / 8;  // probability of alignment
         NFALUT* next = new NFALUT(lutSize, prob, logNT);
         delete nfa;
@@ -3216,14 +3216,17 @@ void EdgeDrawingImpl::ValidateCircles(bool validate)
     double *px = new double[points_buffer_size];
     double *py = new double[points_buffer_size];
 
-    double logNT = 2.0 * (log10((double)width) + log10((double)height));
-    if (nfa->logNT != logNT && params.NFAValidation)
+    if (params.NFAValidation)
     {
-        int lutSize = (width + height) / 8;
-        double prob = 1.0 / 8;  // probability of alignment
-        NFALUT* next = new NFALUT(lutSize, prob, logNT); // create look up table
-        delete nfa;
-        nfa = next;
+        int lutSize = std::max(1, std::min(60, (width + height) / 8));
+        double logNT = 2.0 * (log10((double)width) + log10((double)height));
+        if (nfa->logNT != logNT || nfa->LUTSize != lutSize)
+        {
+            double prob = 1.0 / 8;  // probability of alignment
+            NFALUT* next = new NFALUT(lutSize, prob, logNT); // create look up table
+            delete nfa;
+            nfa = next;
+        }
     }
 
     // Validate circles & ellipses
