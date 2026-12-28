@@ -315,7 +315,9 @@ TEST(Histogram, GpuMat)
 TEST(TallImage, Sum)
 {
     const Mat src = randomMat(Size(1, 65536 * 32), CV_8UC1);
-    const GpuMat_<uchar> d_src(src);
+    GpuMat_<uchar> d_src;
+    createContinuous(src.size(), CV_8UC1, d_src);
+    d_src.upload(src);
 
     const GpuMat_<int> dst = sum_(d_src);
     ASSERT_EQ((int) cv::sum(src)[0], Mat(dst).at<int>(0));

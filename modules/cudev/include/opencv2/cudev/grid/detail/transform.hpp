@@ -326,7 +326,6 @@ namespace grid_transform_detail
             launchChunks(grid, [&](const dim3& chunk, int grid_y0) {
                 transformSimple<<<chunk, block, 0, stream>>>(src, dst, op, mask, rows, cols, grid_y0);
             });
-            CV_CUDEV_SAFE_CALL( cudaGetLastError() );
 
             if (stream == 0)
                 CV_CUDEV_SAFE_CALL( cudaDeviceSynchronize() );
@@ -341,7 +340,6 @@ namespace grid_transform_detail
             launchChunks(grid, [&](const dim3& chunk, int grid_y0) {
                 transformSimple<<<chunk, block, 0, stream>>>(src1, src2, dst, op, mask, rows, cols, grid_y0);
             });
-            CV_CUDEV_SAFE_CALL( cudaGetLastError() );
 
             if (stream == 0)
                 CV_CUDEV_SAFE_CALL( cudaDeviceSynchronize() );
@@ -357,7 +355,6 @@ namespace grid_transform_detail
             launchChunks(grid, [&](const dim3& chunk, int grid_y0) {
                 transformSimple<<<chunk, block, 0, stream>>>(src1, src2, dst1, dst2, op1, op2, mask, rows, cols, grid_y0);
             });
-            CV_CUDEV_SAFE_CALL( cudaGetLastError() );
 
             if (stream == 0)
                 CV_CUDEV_SAFE_CALL( cudaDeviceSynchronize() );
@@ -394,7 +391,6 @@ namespace grid_transform_detail
             launchChunks(grid, [&](const dim3& chunk, int grid_y0) {
                 transformSmart<Policy::shift><<<chunk, block, 0, stream>>>(src, dst, op, mask, rows, cols, grid_y0);
             });
-            CV_CUDEV_SAFE_CALL( cudaGetLastError() );
 
             if (stream == 0)
                 CV_CUDEV_SAFE_CALL( cudaDeviceSynchronize() );
@@ -418,7 +414,6 @@ namespace grid_transform_detail
             launchChunks(grid, [&](const dim3& chunk, int grid_y0) {
                 transformSmart<Policy::shift><<<chunk, block, 0, stream>>>(src1, src2, dst, op, mask, rows, cols, grid_y0);
             });
-            CV_CUDEV_SAFE_CALL( cudaGetLastError() );
 
             if (stream == 0)
                 CV_CUDEV_SAFE_CALL( cudaDeviceSynchronize() );
@@ -446,7 +441,6 @@ namespace grid_transform_detail
             launchChunks(grid, [&](const dim3& chunk, int grid_y0) {
                 transformSmart<Policy::shift><<<chunk, block, 0, stream>>>(src1, src2, dst1, dst2, op1, op2, mask, rows, cols, grid_y0);
             });
-            CV_CUDEV_SAFE_CALL( cudaGetLastError() );
 
             if (stream == 0)
                 CV_CUDEV_SAFE_CALL( cudaDeviceSynchronize() );
@@ -539,7 +533,6 @@ namespace grid_transform_detail
         launchChunks(grid, [&](const dim3& chunk, int grid_y0) {
             transform_tuple<<<chunk, block, 0, stream>>>(src, dst, op, mask, rows, cols, grid_y0);
         });
-        CV_CUDEV_SAFE_CALL( cudaGetLastError() );
 
         if (stream == 0)
             CV_CUDEV_SAFE_CALL( cudaDeviceSynchronize() );

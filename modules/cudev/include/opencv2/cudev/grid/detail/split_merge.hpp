@@ -85,7 +85,6 @@ namespace grid_split_merge_detail
         launchChunks(grid, [&](const dim3& chunk, int grid_y0) {
             mergeC2<<<chunk, block, 0, stream>>>(src1, src2, dst, mask, rows, cols, grid_y0);
         });
-        CV_CUDEV_SAFE_CALL( cudaGetLastError() );
 
         if (stream == 0)
             CV_CUDEV_SAFE_CALL(cudaDeviceSynchronize());
@@ -118,7 +117,6 @@ namespace grid_split_merge_detail
         launchChunks(grid, [&](const dim3& chunk, int grid_y0) {
             mergeC3<<<chunk, block, 0, stream>>>(src1, src2, src3, dst, mask, rows, cols, grid_y0);
         });
-        CV_CUDEV_SAFE_CALL( cudaGetLastError() );
 
         if (stream == 0)
             CV_CUDEV_SAFE_CALL(cudaDeviceSynchronize());
@@ -152,7 +150,6 @@ namespace grid_split_merge_detail
         launchChunks(grid, [&](const dim3& chunk, int grid_y0) {
             mergeC4<<<chunk, block, 0, stream>>>(src1, src2, src3, src4, dst, mask, rows, cols, grid_y0);
         });
-        CV_CUDEV_SAFE_CALL( cudaGetLastError() );
 
         if (stream == 0)
             CV_CUDEV_SAFE_CALL(cudaDeviceSynchronize());
@@ -234,7 +231,6 @@ namespace grid_split_merge_detail
         launchChunks(grid, [&](const dim3& chunk, int grid_y0) {
             split<<<chunk, block, 0, stream>>>(src, dst1, dst2, mask, rows, cols, grid_y0);
         });
-        CV_CUDEV_SAFE_CALL( cudaGetLastError() );
 
         if (stream == 0)
             CV_CUDEV_SAFE_CALL(cudaDeviceSynchronize());
@@ -267,7 +263,6 @@ namespace grid_split_merge_detail
         launchChunks(grid, [&](const dim3& chunk, int grid_y0) {
             split<<<chunk, block, 0, stream>>>(src, dst1, dst2, dst3, mask, rows, cols, grid_y0);
         });
-        CV_CUDEV_SAFE_CALL( cudaGetLastError() );
 
         if (stream == 0)
             CV_CUDEV_SAFE_CALL(cudaDeviceSynchronize());
@@ -301,7 +296,6 @@ namespace grid_split_merge_detail
         launchChunks(grid, [&](const dim3& chunk, int grid_y0) {
             split<<<chunk, block, 0, stream>>>(src, dst1, dst2, dst3, dst4, mask, rows, cols, grid_y0);
         });
-        CV_CUDEV_SAFE_CALL( cudaGetLastError() );
 
         if (stream == 0)
             CV_CUDEV_SAFE_CALL(cudaDeviceSynchronize());

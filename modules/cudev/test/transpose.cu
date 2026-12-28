@@ -84,7 +84,9 @@ TEST(Transpose, _32fc3)
 TEST(TallImage, Transpose)
 {
     const Mat src = randomMat(Size(1, 65536 * 16), CV_8UC1);
-    const GpuMat_<uchar> d_src(src);
+    GpuMat_<uchar> d_src;
+    createContinuous(src.size(), CV_8UC1, d_src);
+    d_src.upload(src);
 
     const GpuMat_<uchar> dst = transpose_(d_src);
 

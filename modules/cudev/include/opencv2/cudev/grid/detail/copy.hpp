@@ -77,7 +77,6 @@ namespace grid_copy_detail
         launchChunks(grid, [&](const dim3& chunk, int grid_y0) {
             copy<<<chunk, block, 0, stream>>>(src, dst, mask, rows, cols, grid_y0);
         });
-        CV_CUDEV_SAFE_CALL( cudaGetLastError() );
 
         if (stream == 0)
             CV_CUDEV_SAFE_CALL( cudaDeviceSynchronize() );
@@ -124,7 +123,6 @@ namespace grid_copy_detail
         launchChunks(grid, [&](const dim3& chunk, int grid_y0) {
             copy_tuple<<<chunk, block, 0, stream>>>(src, dst, mask, rows, cols, grid_y0);
         });
-        CV_CUDEV_SAFE_CALL( cudaGetLastError() );
 
         if (stream == 0)
             CV_CUDEV_SAFE_CALL( cudaDeviceSynchronize() );

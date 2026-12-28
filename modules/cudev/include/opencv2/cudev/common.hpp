@@ -46,6 +46,7 @@
 #ifndef OPENCV_CUDEV_COMMON_HPP
 #define OPENCV_CUDEV_COMMON_HPP
 
+#include <algorithm>
 #include <cuda_runtime.h>
 #include "opencv2/core/cuda.hpp"
 #include "opencv2/core/cuda_stream_accessor.hpp"
@@ -93,12 +94,17 @@ __host__ void launchChunks(dim3 grid, const Launch& launch)
     if (grid.x == 0 || grid.y == 0)
         return;
 
-    const int grid_y = static_cast<int>(grid.y);
+    unsigned int rem = grid.y;
+    unsigned int y0 = 0;
 
-    for (int y0 = 0; y0 < grid_y; y0 += 65535)
+    while (rem > 0)
     {
-        grid.y = std::min(grid_y - y0, 65535);
-        launch(grid, y0);
+        const unsigned int chunk = std::min(rem, 65535u);
+        grid.y = chunk;
+        launch(grid, static_cast<int>(y0));
+        CV_CUDEV_SAFE_CALL( cudaGetLastError() );
+        y0 += chunk;
+        rem -= chunk;
     }
 }
 

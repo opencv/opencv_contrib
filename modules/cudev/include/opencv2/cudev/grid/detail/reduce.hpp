@@ -421,7 +421,6 @@ namespace grid_reduce_detail
         launchChunks(grid, [&](const dim3& chunk, int grid_y0) {
             reduce<Reductor, Policy::block_size_x * Policy::block_size_y, Policy::patch_size_x, Policy::patch_size_y><<<chunk, block, 0, stream>>>(src, result, mask, rows, cols, grid_y0);
         });
-        CV_CUDEV_SAFE_CALL( cudaGetLastError() );
 
         if (stream == 0)
             CV_CUDEV_SAFE_CALL( cudaDeviceSynchronize() );

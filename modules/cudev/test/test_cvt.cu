@@ -170,9 +170,11 @@ TEST(TallImage, Convert)
 TEST(TallImage, Copy)
 {
     const Mat src = randomMat(Size(1, 65536 * 8), CV_8UC1);
-    const GpuMat_<uchar> d_src(src);
+    GpuMat_<uchar> d_src, dst;
+    createContinuous(src.size(), CV_8UC1, d_src);
+    createContinuous(src.size(), CV_8UC1, dst);
+    d_src.upload(src);
 
-    GpuMat_<uchar> dst;
     gridCopy(d_src, dst);
     ASSERT_MAT_NEAR(src, dst, 0.0);
 }
@@ -181,9 +183,14 @@ TEST(TallImage, TransformSimple)
 {
     const Mat src = randomMat(Size(1, 65536 * 8), CV_8UC1);
     const Mat mask(src.size(), CV_8UC1, Scalar::all(1));
-    const GpuMat_<uchar> d_src(src), d_mask(mask);
-
+    GpuMat_<uchar> d_src, d_mask;
     GpuMat_<float> dst;
+    createContinuous(src.size(), CV_8UC1, d_src);
+    createContinuous(mask.size(), CV_8UC1, d_mask);
+    createContinuous(src.size(), CV_32FC1, dst);
+    d_src.upload(src);
+    d_mask.upload(mask);
+
     gridTransformUnary(d_src, dst, saturate_cast_func<uchar, float>(), d_mask);
 
     Mat dst_gold;

@@ -119,7 +119,6 @@ namespace transpose_detail
         launchChunks(grid, [&](const dim3& chunk, int grid_y0) {
             transpose<Policy::tile_dim, Policy::block_dim_y><<<chunk, block, 0, stream>>>(src, dst, rows, cols, grid_y0);
         });
-        CV_CUDEV_SAFE_CALL( cudaGetLastError() );
 
         if (stream == 0)
             CV_CUDEV_SAFE_CALL( cudaDeviceSynchronize() );
