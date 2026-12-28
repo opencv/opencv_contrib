@@ -92,6 +92,34 @@ CUDA_TEST_P(Canny, Accuracy)
     EXPECT_MAT_SIMILAR(edges_gold, edges, 2e-2);
 }
 
+CUDA_TEST_P(Canny, StepEdges)
+{
+    cv::Ptr<cv::cuda::CannyEdgeDetector> canny = cv::cuda::createCannyEdgeDetector(100, 200, apperture_size, useL2gradient);
+
+    // The smallest step checks threshold scaling. Stronger steps exposed overflow with a 7x7 Sobel filter.
+    for (int step : {1, 110, 120, 205})
+    {
+        for (bool horizontal : {false, true})
+        {
+            SCOPED_TRACE(testing::Message() << "step=" << step << ", horizontal=" << horizontal);
+            cv::Mat img(64, 64, CV_8UC1, cv::Scalar::all(0));
+            if (horizontal)
+                img.rowRange(img.rows / 2, img.rows).setTo(step);
+            else
+                img.colRange(img.cols / 2, img.cols).setTo(step);
+
+            cv::Mat expected;
+            cv::Canny(img, expected, 100, 200, apperture_size, useL2gradient);
+            cv::cuda::GpuMat edges;
+            canny->detect(loadMat(img, useRoi), edges);
+
+            // CUDA skips the outermost pixels during non-maximum suppression.
+            const cv::Rect inner(1, 1, img.cols - 2, img.rows - 2);
+            EXPECT_MAT_NEAR(expected(inner), edges(inner), 0.0);
+        }
+    }
+}
+
 class CannyAsyncParallelLoopBody : public cv::ParallelLoopBody
 {
 public:

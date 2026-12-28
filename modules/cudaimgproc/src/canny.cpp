@@ -112,8 +112,14 @@ namespace
         }
 
     private:
+        double getSobelScale() const
+        {
+            // Match cv::Canny to avoid overflow in squared magnitudes and fixed-point direction tests.
+            return apperture_size_ == 7 ? 1.0 / 16.0 : 1.0;
+        }
+
         void createBuf(Size image_size);
-        void CannyCaller(GpuMat& edges, Stream& stream);
+        void CannyCaller(GpuMat& edges, Stream& stream, double thresholdScale);
 
         double low_thresh_;
         double high_thresh_;
@@ -168,7 +174,7 @@ namespace
 #endif
         }
 
-        CannyCaller(edges, stream);
+        CannyCaller(edges, stream, getSobelScale());
     }
 
     void CannyImpl::detect(InputArray _dx, InputArray _dy, OutputArray _edges, Stream& stream)
@@ -193,7 +199,7 @@ namespace
 
         canny::calcMagnitude(dx_, dy_, mag_, L2gradient_, StreamAccessor::getStream(stream));
 
-        CannyCaller(edges, stream);
+        CannyCaller(edges, stream, 1.0);
     }
 
     void CannyImpl::createBuf(Size image_size)
@@ -206,8 +212,9 @@ namespace
 #ifdef HAVE_OPENCV_CUDAFILTERS
         if (apperture_size_ != 3 && apperture_size_ != old_apperture_size_)
         {
-            filterDX_ = cuda::createDerivFilter(CV_8UC1, CV_32S, 1, 0, apperture_size_, false, 1, BORDER_REPLICATE);
-            filterDY_ = cuda::createDerivFilter(CV_8UC1, CV_32S, 0, 1, apperture_size_, false, 1, BORDER_REPLICATE);
+            const double scale = getSobelScale();
+            filterDX_ = cuda::createDerivFilter(CV_8UC1, CV_32S, 1, 0, apperture_size_, false, scale, BORDER_REPLICATE);
+            filterDY_ = cuda::createDerivFilter(CV_8UC1, CV_32S, 0, 1, apperture_size_, false, scale, BORDER_REPLICATE);
             old_apperture_size_ = apperture_size_;
         }
 #endif
@@ -219,11 +226,12 @@ namespace
         ensureSizeIsEnough(1, image_size.area(), CV_16SC2, st2_);
     }
 
-    void CannyImpl::CannyCaller(GpuMat& edges, Stream& stream)
+    void CannyImpl::CannyCaller(GpuMat& edges, Stream& stream, double thresholdScale)
     {
         map_.setTo(Scalar::all(0), stream);
 
-        canny::calcMap(dx_, dy_, mag_, map_, static_cast<float>(low_thresh_), static_cast<float>(high_thresh_), StreamAccessor::getStream(stream));
+        canny::calcMap(dx_, dy_, mag_, map_, static_cast<float>(low_thresh_ * thresholdScale),
+                       static_cast<float>(high_thresh_ * thresholdScale), StreamAccessor::getStream(stream));
 
         cudaSafeCall( cudaMalloc(&d_counter, sizeof(int)) );
 
