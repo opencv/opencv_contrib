@@ -146,13 +146,26 @@ struct BrdReflect101
 {
     __device__ __forceinline__ static int idx_low(int i, int len)
     {
-        return ::abs(i) % len;
+        if (i >= 0)
+            return i;
+        if (len <= 1)
+            return 0;
+
+        const unsigned int period = 2u * static_cast<unsigned int>(len - 1);
+        const unsigned int r = (0u - static_cast<unsigned int>(i)) % period;
+        return static_cast<int>(r < static_cast<unsigned int>(len) ? r : period - r);
     }
 
     __device__ __forceinline__ static int idx_high(int i, int len)
     {
-        const int last_ind = len - 1;
-        return ::abs(last_ind - ::abs(last_ind - i)) % len;
+        if (i < len)
+            return i;
+        if (len <= 1)
+            return 0;
+
+        const unsigned int period = 2u * static_cast<unsigned int>(len - 1);
+        const unsigned int r = static_cast<unsigned int>(i) % period;
+        return static_cast<int>(r < static_cast<unsigned int>(len) ? r : period - r);
     }
 };
 
@@ -172,13 +185,28 @@ struct BrdReflect
 {
     __device__ __forceinline__ static int idx_low(int i, int len)
     {
-        return (::abs(i) - (i < 0)) % len;
+        if (i >= 0)
+            return i;
+        if (len <= 1)
+            return 0;
+
+        const unsigned int ulen = static_cast<unsigned int>(len);
+        const unsigned int period = 2u * ulen;
+        const unsigned int r = (0u - static_cast<unsigned int>(i) - 1u) % period;
+        return static_cast<int>(r < ulen ? r : period - 1u - r);
     }
 
     __device__ __forceinline__ static int idx_high(int i, int len)
     {
-        const int last_ind = len - 1;
-        return (last_ind - ::abs(last_ind - i) + (i > last_ind));
+        if (i < len)
+            return i;
+        if (len <= 1)
+            return 0;
+
+        const unsigned int ulen = static_cast<unsigned int>(len);
+        const unsigned int period = 2u * ulen;
+        const unsigned int r = static_cast<unsigned int>(i) % period;
+        return static_cast<int>(r < ulen ? r : period - 1u - r);
     }
 };
 

@@ -430,9 +430,37 @@ INSTANTIATE_TEST_CASE_P(CUDA_Arithm, CopyMakeBorder, testing::Combine(
                     MatType(CV_32FC1),
                     MatType(CV_32FC3),
                     MatType(CV_32FC4)),
-    testing::Values(Border(1), Border(10), Border(50)),
+    testing::Values(Border(1), Border(10), Border(50), Border(300)),
     ALL_BORDER_TYPES,
     WHOLE_SUBMAT));
+
+struct CopyMakeBorderSinglePixel : testing::TestWithParam<cv::cuda::DeviceInfo>
+{
+    cv::cuda::DeviceInfo devInfo;
+    virtual void SetUp() CV_OVERRIDE
+    {
+        devInfo = GetParam();
+        cv::cuda::setDevice(devInfo.deviceID());
+    }
+};
+
+CUDA_TEST_P(CopyMakeBorderSinglePixel, SinglePixelDimension)
+{
+    for (cv::Size sz : {cv::Size(1, 10), cv::Size(10, 1), cv::Size(1, 1)})
+    {
+        cv::Mat src = randomMat(sz, CV_8UC1);
+        for (int borderType : {cv::BORDER_REFLECT_101, cv::BORDER_REFLECT})
+        {
+            cv::cuda::GpuMat d_dst;
+            cv::cuda::copyMakeBorder(cv::cuda::GpuMat(src), d_dst, 10, 10, 10, 10, borderType);
+            cv::Mat dst_gold;
+            cv::copyMakeBorder(src, dst_gold, 10, 10, 10, 10, borderType);
+            EXPECT_MAT_NEAR(dst_gold, d_dst, 0.0) << sz << " borderType=" << borderType;
+        }
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(CUDA_Arithm, CopyMakeBorderSinglePixel, ALL_DEVICES);
 
 
 }} // namespace
