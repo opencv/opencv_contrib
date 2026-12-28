@@ -434,7 +434,17 @@ INSTANTIATE_TEST_CASE_P(CUDA_Arithm, CopyMakeBorder, testing::Combine(
     ALL_BORDER_TYPES,
     WHOLE_SUBMAT));
 
-TEST(CUDA_Arithm_CopyMakeBorder, SinglePixelDimension)
+struct CopyMakeBorderSinglePixel : testing::TestWithParam<cv::cuda::DeviceInfo>
+{
+    cv::cuda::DeviceInfo devInfo;
+    virtual void SetUp() CV_OVERRIDE
+    {
+        devInfo = GetParam();
+        cv::cuda::setDevice(devInfo.deviceID());
+    }
+};
+
+CUDA_TEST_P(CopyMakeBorderSinglePixel, SinglePixelDimension)
 {
     for (cv::Size sz : {cv::Size(1, 10), cv::Size(10, 1), cv::Size(1, 1)})
     {
@@ -449,6 +459,8 @@ TEST(CUDA_Arithm_CopyMakeBorder, SinglePixelDimension)
         }
     }
 }
+
+INSTANTIATE_TEST_CASE_P(CUDA_Arithm, CopyMakeBorderSinglePixel, ALL_DEVICES);
 
 
 }} // namespace
