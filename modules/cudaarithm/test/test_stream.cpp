@@ -45,7 +45,9 @@
 #ifdef HAVE_CUDA
 
 #include <chrono>
+#include <exception>
 #include <thread>
+#include <vector>
 
 #include <cuda_runtime.h>
 
@@ -215,6 +217,88 @@ CUDA_TEST_P(Async, GemmMultiStream)
         EXPECT_MAT_NEAR(golds[i], d_dsts[i], 1e-1);
     }
 }
+
+CUDA_TEST_P(Async, GemmMultiThread)
+{
+    const int nThreads = 4;
+    const int nIters = 4;
+    const int deviceId = GetParam().deviceID();
+    std::vector<cv::Mat> srcs(nThreads), outs(nThreads), golds(nThreads);
+    std::vector<std::exception_ptr> errors(nThreads);
+    for (int t = 0; t < nThreads; ++t)
+    {
+        srcs[t] = randomMat(cv::Size(64, 64), CV_32FC1, -5.0, 5.0);
+        cv::gemm(srcs[t], srcs[t], 1.0 + t + (nIters - 1) * 0.25, cv::noArray(), 0.0, golds[t]);
+    }
+
+    std::vector<std::thread> workers;
+    workers.reserve(nThreads);
+    for (int t = 0; t < nThreads; ++t)
+    {
+        workers.emplace_back([&, t]() {
+            try
+            {
+                cv::cuda::setDevice(deviceId);
+                cv::cuda::Stream stream;
+                cv::cuda::GpuMat d_src, d_dst_local;
+                d_src.upload(srcs[t], stream);
+                for (int k = 0; k < nIters; ++k)
+                    cv::cuda::gemm(d_src, d_src, 1.0 + t + k * 0.25, cv::noArray(), 0.0, d_dst_local, 0, stream);
+                d_dst_local.download(outs[t], stream);
+                stream.waitForCompletion();
+            }
+            catch (...)
+            {
+                errors[t] = std::current_exception();
+            }
+        });
+    }
+    for (std::thread& w : workers)
+        w.join();
+
+    for (int t = 0; t < nThreads; ++t)
+    {
+        if (errors[t])
+            std::rethrow_exception(errors[t]);
+        EXPECT_MAT_NEAR(golds[t], outs[t], 1e-1);
+    }
+}
+
+struct GemmContextReset : testing::TestWithParam<cv::cuda::DeviceInfo>
+{
+    cv::cuda::DeviceInfo devInfo;
+    virtual void SetUp() CV_OVERRIDE
+    {
+        devInfo = GetParam();
+        cv::cuda::setDevice(devInfo.deviceID());
+    }
+};
+
+CUDA_TEST_P(GemmContextReset, AfterResetDevice)
+{
+    const cv::Mat m = randomMat(cv::Size(64, 64), CV_32FC1, -5.0, 5.0);
+    cv::Mat gold, out1, out2;
+    cv::gemm(m, m, 2.0, cv::noArray(), 0.0, gold);
+
+    {
+        cv::cuda::GpuMat d_m(m), d_out;
+        cv::cuda::gemm(d_m, d_m, 2.0, cv::noArray(), 0.0, d_out);
+        d_out.download(out1);
+    }
+    EXPECT_MAT_NEAR(gold, out1, 1e-1);
+
+    cv::cuda::resetDevice();
+    cv::cuda::setDevice(devInfo.deviceID());
+
+    {
+        cv::cuda::GpuMat d_m(m), d_out;
+        cv::cuda::gemm(d_m, d_m, 2.0, cv::noArray(), 0.0, d_out);
+        d_out.download(out2);
+    }
+    EXPECT_MAT_NEAR(gold, out2, 1e-1);
+}
+
+INSTANTIATE_TEST_CASE_P(CUDA_Stream, GemmContextReset, ALL_DEVICES);
 #endif
 
 INSTANTIATE_TEST_CASE_P(CUDA_Stream, Async, ALL_DEVICES);
