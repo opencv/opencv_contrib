@@ -42,6 +42,12 @@
 
 #include "precomp.hpp"
 
+#include <cstddef>
+#include <map>
+#include <mutex>
+#include <tuple>
+#include <utility>
+
 using namespace cv;
 using namespace cv::cuda;
 
@@ -116,6 +122,39 @@ namespace
     }
 
     #define cublasSafeCall(expr)  ___cublasSafeCall(expr, __FILE__, __LINE__, CV_Func)
+
+    namespace
+    {
+        struct UncachedHandleGuard
+        {
+            cublasHandle_t h = 0;
+            ~UncachedHandleGuard() noexcept { if (h) cublasDestroy_v2(h); }
+        };
+
+#if CUDART_VERSION >= 12000
+        struct CublasHandleEntry
+        {
+            std::mutex mtx;
+            cublasHandle_t handle = 0;
+        };
+
+        struct CublasHandleCache
+        {
+            enum : std::size_t { kMaxCachedContexts = 64 };
+            std::mutex map_mtx;
+            // Node-based std::map guarantees reference stability across insertions; entries are never erased.
+            // Heap-allocated intentionally so mutexes and handles outlive static destructors without calling
+            // cublasDestroy_v2 on already-destroyed CUDA contexts.
+            std::map<unsigned long long, CublasHandleEntry> entries;
+        };
+
+        CublasHandleCache& getCublasHandleCache()
+        {
+            static CublasHandleCache* cache = new CublasHandleCache();
+            return *cache;
+        }
+#endif
+    }
 #endif // HAVE_CUBLAS
 
 #ifdef HAVE_CUFFT
@@ -223,8 +262,60 @@ void cv::cuda::gemm(InputArray _src1, InputArray _src2, double alpha, InputArray
         }
     }
 
-    cublasHandle_t handle;
+    UncachedHandleGuard uncachedGuard;
+#if CUDART_VERSION >= 12000
+    cublasHandle_t handle = 0;
+    bool cached = false;
+    std::unique_lock<std::mutex> entryLock;
+    unsigned long long contextId = 0; // each context, also the one after resetDevice(), has its own legacy stream
+    cudaError_t idErr = cudaStreamGetId(cudaStreamLegacy, &contextId);
+    if (idErr == cudaSuccess)
+    {
+        CublasHandleCache& cache = getCublasHandleCache();
+        CublasHandleEntry* entry = nullptr;
+        {
+            std::lock_guard<std::mutex> mapLock(cache.map_mtx);
+            auto it = cache.entries.find(contextId);
+            if (it != cache.entries.end())
+                entry = &it->second;
+            else if (cache.entries.size() < CublasHandleCache::kMaxCachedContexts)
+                entry = &cache.entries.emplace(std::piecewise_construct,
+                                               std::forward_as_tuple(contextId),
+                                               std::tuple<>()).first->second;
+        }
+        if (entry)
+        {
+            entryLock = std::unique_lock<std::mutex>(entry->mtx);
+            if (!entry->handle)
+            {
+                cublasHandle_t tmp = 0;
+                cublasSafeCall( cublasCreate_v2(&tmp) );
+                entry->handle = tmp;
+            }
+            handle = entry->handle;
+            cached = true;
+        }
+        else
+        {
+            cublasSafeCall( cublasCreate_v2(&handle) );
+            uncachedGuard.h = handle;
+        }
+    }
+    else if (idErr == cudaErrorCallRequiresNewerDriver || idErr == cudaErrorNotSupported)
+    {
+        cudaGetLastError();
+        cublasSafeCall( cublasCreate_v2(&handle) );
+        uncachedGuard.h = handle;
+    }
+    else
+    {
+        cudaSafeCall( idErr );
+    }
+#else
+    cublasHandle_t handle = 0;
     cublasSafeCall( cublasCreate_v2(&handle) );
+    uncachedGuard.h = handle;
+#endif
 
     cublasSafeCall( cublasSetStream_v2(handle, StreamAccessor::getStream(stream)) );
 
@@ -281,7 +372,22 @@ void cv::cuda::gemm(InputArray _src1, InputArray _src2, double alpha, InputArray
         break;
     }
 
+#if CUDART_VERSION >= 12000
+    if (cached)
+    {
+        entryLock.unlock();
+        if (!stream)
+            cudaSafeCall( cudaStreamSynchronize(0) );
+    }
+    else
+    {
+        uncachedGuard.h = 0;
+        cublasSafeCall( cublasDestroy_v2(handle) );
+    }
+#else
+    uncachedGuard.h = 0;
     cublasSafeCall( cublasDestroy_v2(handle) );
+#endif
 
     syncOutput(dst, _dst, stream);
 #endif
