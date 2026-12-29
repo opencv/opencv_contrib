@@ -44,6 +44,7 @@
 #include "opencv2/core/cuda/saturate_cast.hpp"
 #include "opencv2/core/cuda/vec_math.hpp"
 #include "opencv2/core/cuda/border_interpolate.hpp"
+#include "arbitrary_ksize.hpp"
 
 using namespace cv::cuda;
 using namespace cv::cuda::device;
@@ -179,6 +180,12 @@ namespace filter
     template <typename T, typename D>
     void linearColumn(PtrStepSzb src, PtrStepSzb dst, const float* kernel, int ksize, int anchor, int brd_type, int cc, cudaStream_t stream)
     {
+        if (ksize > MAX_KERNEL_SIZE)
+        {
+            linearAnyKsize<false>((PtrStepSz<T>)src, (PtrStepSz<D>)dst, kernel, ksize, anchor, brd_type, stream);
+            return;
+        }
+
         typedef void (*caller_t)(PtrStepSz<T> src, PtrStepSz<D> dst, const float* kernel, int anchor, int cc, cudaStream_t stream);
 
         static const caller_t callers[5][33] =
