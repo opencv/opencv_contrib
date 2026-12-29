@@ -163,7 +163,7 @@ void cm(Mat& image, Mat& tmap, SparseMatrix<double>& Wcm, SparseMatrix<double>& 
     }
 
     kdtree_CM(image, indm, samples, unk);
-    float eps = 0.00001;
+    float eps = 0.00001f;
     lle(indm, samples, eps, unk, Wcm, Dcm, image);
     CV_LOG_INFO(NULL, "ALPHAMAT: cm DONE");
 }

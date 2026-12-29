@@ -12,7 +12,7 @@ namespace cv { namespace alphamat {
 
 void local_info(Mat& img, Mat& tmap, SparseMatrix<double>& Wl, SparseMatrix<double>& Dl)
 {
-    float eps = 0.000001;
+    float eps = 0.000001f;
     int win_size = 1;
 
     int nRows = img.rows;

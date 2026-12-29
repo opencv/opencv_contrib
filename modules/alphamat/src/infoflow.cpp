@@ -15,7 +15,7 @@ void solve(SparseMatrix<double> Wcm, SparseMatrix<double> Wuu, SparseMatrix<doub
         SparseMatrix<double> Duu, SparseMatrix<double> Dl, SparseMatrix<double> T,
         Mat& wf, Mat& alpha)
 {
-    float suu = 0.01, sl = 0.1, lamd = 100;
+    float suu = 0.01f, sl = 0.1f, lamd = 100;
 
     SparseMatrix<double> Lifm = ((Dcm - Wcm).transpose()) * (Dcm - Wcm) + sl * (Dl - Wl) + suu * (Duu - Wuu);
 
