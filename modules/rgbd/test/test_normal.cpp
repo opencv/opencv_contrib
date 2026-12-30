@@ -291,14 +291,7 @@ protected:
     TickMeter tm;
     tm.start();
     Mat in_normals;
-    if (normals_computer.getMethod() == RgbdNormals::RGBD_NORMALS_METHOD_LINEMOD && points3d.channels() == 3)
-    {
-      std::vector<Mat> channels;
-      split(points3d, channels);
-      normals_computer(channels[2], in_normals);
-    }
-    else
-      normals_computer(points3d, in_normals);
+    normals_computer(points3d, in_normals);
     tm.stop();
 
     Mat_<Vec3f> normals, ground_normals;
@@ -450,6 +443,19 @@ TEST(Rgbd_Plane, regression_2309_valgrind_check)
     Mat mask;
     std::vector<cv::Vec4f> planes;
     plane_detector(points, mask, planes);  // Will corrupt memory; valgrind gets triggered
+}
+
+TEST(Rgbd_Normals, wrong_input_size)
+{
+  Mat K = (Mat_<float>(3, 3) << 525.f, 0.f, 32.f, 0.f, 525.f, 24.f, 0.f, 0.f, 1.f);
+  for (int method : { RgbdNormals::RGBD_NORMALS_METHOD_FALS, RgbdNormals::RGBD_NORMALS_METHOD_LINEMOD,
+                      RgbdNormals::RGBD_NORMALS_METHOD_SRI })
+  {
+    RgbdNormals computer(48, 64, CV_32F, K, 5, method);
+    Mat normals;
+    EXPECT_THROW(computer(Mat(24, 64, CV_32FC3, Scalar::all(1)), normals), cv::Exception);
+    EXPECT_THROW(computer(Mat(48, 128, CV_32FC3, Scalar::all(1)), normals), cv::Exception);
+  }
 }
 
 }} // namespace
