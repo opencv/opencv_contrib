@@ -31,6 +31,20 @@ class matchLOGOS_test(NewOpenCVTests):
         matches1to2 = cv.xfeatures2d.matchLOGOS(keypoints1, keypoints2, range(len(keypoints1)), range(len(keypoints2)))
         self.assertFalse(matches1to2 is None)
 
+    def test_akaze_reuse_buffers(self):
+
+        frame = self.get_sample('python/images/baboon.png', cv.IMREAD_COLOR)
+        detector = cv.xfeatures2d.AKAZE_create()
+        self.assertFalse(detector.getReuseBuffers())
+        keypoints1, descrs1 = detector.detectAndCompute(frame, None)
+
+        detector.setReuseBuffers(True)
+        self.assertTrue(detector.getReuseBuffers())
+        for _ in range(2):
+            keypoints2, descrs2 = detector.detectAndCompute(frame, None)
+            self.assertEqual(len(keypoints1), len(keypoints2))
+            self.assertEqual(cv.norm(descrs1, descrs2, cv.NORM_INF), 0)
+
 
 if __name__ == '__main__':
     NewOpenCVTests.bootstrap()

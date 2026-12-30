@@ -12,6 +12,7 @@
 /* ************************************************************************* */
 // Includes
 #include "AKAZEConfig.h"
+#include "opencv2/core/utils/tls.hpp"
 
 namespace cv
 {
@@ -30,6 +31,7 @@ struct Evolution
     sigma_size = 0;
     octave_ratio = 0.0f;
     border = 0;
+    maxima_ready = false;
   }
 
   template <typename T>
@@ -42,6 +44,7 @@ struct Evolution
     sigma_size = other.sigma_size;
     octave_ratio = other.octave_ratio;
     border = other.border;
+    maxima_ready = false;
 
     other.Lx.copyTo(Lx);
     other.Ly.copyTo(Ly);
@@ -63,12 +66,35 @@ struct Evolution
   int sigma_size;           ///< Integer esigma. For computing the feature detector responses
   float octave_ratio;       ///< Scaling ratio of this octave. ratio = 2^octave
   int border;               ///< Width of border where descriptors cannot be computed
+
+  std::vector<int> maxima;  ///< Local maxima of Ldet above the detector threshold, in raster order
+  bool maxima_ready;        ///< maxima was already filled while computing Ldet (CPU path)
 };
 
 typedef Evolution<Mat> MEvolution;
 typedef Evolution<UMat> UEvolution;
 typedef std::vector<MEvolution> Pyramid;
 typedef std::vector<UEvolution> UMatPyramid;
+
+/// Per-thread buffer for the stripe-parallel stages
+struct ScratchBuffer { Mat buf; };
+
+/**
+ * @brief Working memory of AKAZEFeatures
+ * @details It only holds memory: the contents are never used from one image to the next one.
+ * Passing it to several AKAZEFeatures objects, one after another, avoids allocating
+ * everything again when the images have the same size.
+ */
+struct AKAZEBuffers
+{
+  Pyramid evolution;               ///< Images and maxima of the levels
+  Mat gray;                        ///< Input image converted to grayscale
+  Mat img;                         ///< Input image converted to float
+  Mat modgs;                       ///< Gradient norms used to compute the contrast factor
+  std::vector<Mat> halves;         ///< Initial image of each octave
+  std::vector<Mat> masks;          ///< Keypoint positions of each level
+  TLSData<ScratchBuffer> scratch;  ///< Row buffers of each thread
+};
 
 /* ************************************************************************* */
 // AKAZE Class Declaration
@@ -77,7 +103,8 @@ class AKAZEFeatures {
 private:
 
   AKAZEOptions options_;                ///< Configuration options for AKAZE
-  Pyramid evolution_;        ///< Vector of nonlinear diffusion evolution
+  AKAZEBuffers& buffers_;               ///< Working memory, it must outlive this object
+  Pyramid& evolution_;       ///< Vector of nonlinear diffusion evolution, stored in buffers_
 
   /// FED parameters
   int ncycles_;                  ///< Number of cycles
@@ -102,7 +129,7 @@ private:
 
 public:
   /// Constructor with input arguments
-  AKAZEFeatures(const AKAZEOptions& options);
+  AKAZEFeatures(const AKAZEOptions& options, AKAZEBuffers& buffers);
   void Create_Nonlinear_Scale_Space(InputArray img);
   void Feature_Detection(std::vector<cv::KeyPoint>& kpts);
   void Compute_Descriptors(std::vector<cv::KeyPoint>& kpts, OutputArray desc);

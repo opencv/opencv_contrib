@@ -73,6 +73,7 @@ namespace xfeatures2d
         , sublevels(_sublevels)
         , diffusivity(_diffusivity)
         , max_points(_max_points)
+        , reuse_buffers(false)
         {
         }
 
@@ -104,6 +105,19 @@ namespace xfeatures2d
 
         void setMaxPoints(int max_points_) CV_OVERRIDE { max_points = max_points_; }
         int getMaxPoints() const CV_OVERRIDE { return max_points; }
+
+        void setReuseBuffers(bool reuse) CV_OVERRIDE
+        {
+            AutoLock lock(buffers_mutex);
+            reuse_buffers = reuse;
+            if (!reuse)
+                buffers.release();
+        }
+        bool getReuseBuffers() const CV_OVERRIDE
+        {
+            AutoLock lock(buffers_mutex);
+            return reuse_buffers;
+        }
 
         // returns the descriptor size in bytes
         int descriptorSize() const CV_OVERRIDE
@@ -189,7 +203,17 @@ namespace xfeatures2d
             options.nsublevels = sublevels;
             options.diffusivity = diffusivity;
 
-            AKAZEFeatures impl(options);
+            // Take the buffers out of the object while they are in use: a simultaneous call
+            // from another thread finds none and works with its own ones
+            Ptr<AKAZEBuffers> work;
+            {
+                AutoLock lock(buffers_mutex);
+                std::swap(work, buffers);
+            }
+            if (!work)
+                work = makePtr<AKAZEBuffers>();
+
+            AKAZEFeatures impl(options, *work);
             impl.Create_Nonlinear_Scale_Space(image);
 
             if (!useProvidedKeypoints)
@@ -215,6 +239,10 @@ namespace xfeatures2d
                 CV_Assert((descriptors.empty() || descriptors.cols() == descriptorSize()));
                 CV_Assert((descriptors.empty() || (descriptors.type() == descriptorType())));
             }
+
+            AutoLock lock(buffers_mutex);
+            if (reuse_buffers)
+                std::swap(work, buffers);
         }
 
         void write(FileStorage& fs) const CV_OVERRIDE
@@ -260,6 +288,10 @@ namespace xfeatures2d
         int sublevels;
         int diffusivity;
         int max_points;
+
+        bool reuse_buffers;          // not saved by write(): it does not change the results
+        Ptr<AKAZEBuffers> buffers;   // memory kept between calls, only if reuse_buffers
+        mutable Mutex buffers_mutex; // guards reuse_buffers and buffers
     };
 
     Ptr<AKAZE> AKAZE::create(DescriptorType descriptor_type,

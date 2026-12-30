@@ -12,8 +12,9 @@
 #include "nldiffusion_functions.h"
 #include "utils.h"
 #include "opencl_kernels_xfeatures2d.hpp"
-#include "opencv2/core/hal/intrin.hpp"
 #include "opencv2/core/utils/tls.hpp"
+#include "akaze_kernels.simd.hpp"
+#include "kaze/akaze_kernels.simd_declarations.hpp" // defines CV_CPU_DISPATCH_MODES_ALL based on CMakeLists.txt content
 
 #include <iostream>
 
@@ -37,29 +38,59 @@ static inline void parallel_for_rows(int rows, const Body& body, int min_stripe 
   parallel_for_(Range(0, rows), [&](const Range& r) { body(r.start, r.end); }, nstripes);
 }
 
-/**
- * @brief Returns a CV_32F header of size sz on the memory of buf, growing buf if needed
- * @note Reusing big temporaries matters: freshly allocated images are mmap'ed and
- * page-faulted again on every allocation.
- */
-static inline Mat scratchMat(Mat& buf, Size sz)
+static void level_stripe(const AKAZELevelJob& job, int r0, int r1, Mat& scratch, std::vector<int>& maxima)
 {
-  const int n = sz.area();
-  if ((int)buf.total() < n)
-    buf.create(1, n, CV_32F);
-  return Mat(sz, CV_32F, buf.ptr<float>());
+  CV_CPU_DISPATCH(akazeLevelStripe, (job, r0, r1, scratch, maxima), CV_CPU_DISPATCH_MODES_ALL);
 }
 
-/// Per-thread temporaries for the stripe-parallel stages
-struct ScratchBuffers { Mat buf[4]; };
+static float gradient_stripe(const Mat& img, const float* gauss5, Mat& modgs, int r0, int r1, Mat& scratch)
+{
+  CV_CPU_DISPATCH(akazeGradientStripe, (img, gauss5, modgs, r0, r1, scratch), CV_CPU_DISPATCH_MODES_ALL);
+}
+
+static void histogram_stripe(const Mat& modgs, float scale, int r0, int r1, int* hist, int nbins)
+{
+  CV_CPU_DISPATCH(akazeHistogramStripe, (modgs, scale, r0, r1, hist, nbins), CV_CPU_DISPATCH_MODES_ALL);
+}
+
+static void find_maxima(const Mat& Ldet, int y, int border, float threshold, std::vector<int>& maxima)
+{
+  CV_CPU_DISPATCH(akazeFindMaxima, (Ldet, y, border, threshold, maxima), CV_CPU_DISPATCH_MODES_ALL);
+}
+
+static void dominant_direction(const float* res_x, const float* res_y, const float* ang, int n, float& best_x, float& best_y)
+{
+  CV_CPU_DISPATCH(akazeDominantDirection, (res_x, res_y, ang, n, best_x, best_y), CV_CPU_DISPATCH_MODES_ALL);
+}
+
+static void descriptor_mldb(const Mat& Lt, const Mat& Lx, const Mat& Ly, float xf, float yf,
+                            float co, float si, float scale, uchar* desc)
+{
+  CV_CPU_DISPATCH(akazeDescriptorMLDB, (Lt, Lx, Ly, xf, yf, co, si, scale, desc), CV_CPU_DISPATCH_MODES_ALL);
+}
+
+static void descriptor_msurf(const Mat& Lx, const Mat& Ly, float xf, float yf, float ax, float ay,
+                             float bx, float by, const float* m, float* desc)
+{
+  CV_CPU_DISPATCH(akazeDescriptorMSURF, (Lx, Ly, xf, yf, ax, ay, bx, by, m, desc), CV_CPU_DISPATCH_MODES_ALL);
+}
+
+/// Checks that a square pattern of the given radius, rotated by any angle, is inside the image
+static inline bool pattern_inside(const Mat& img, float x, float y, float radius)
+{
+  const float r = radius * 1.4143f + 2.f;
+  return x - r >= 0 && y - r >= 0 && x + r < img.cols && y + r < img.rows;
+}
 
 /* ************************************************************************* */
 /**
  * @brief AKAZEFeatures constructor with input options
  * @param options AKAZEFeatures configuration options
+ * @param buffers Working memory, possibly used before with other images or options
  * @note This constructor allocates memory for the nonlinear scale space
  */
-AKAZEFeatures::AKAZEFeatures(const AKAZEOptions& options) : options_(options) {
+AKAZEFeatures::AKAZEFeatures(const AKAZEOptions& options, AKAZEBuffers& buffers)
+  : options_(options), buffers_(buffers), evolution_(buffers.evolution) {
 
   ncycles_ = 0;
   reordering_ = true;
@@ -91,6 +122,10 @@ void AKAZEFeatures::Allocate_Memory_Evolution(void) {
     smax = 12.0f*sqrtf(2.0f);
   }
 
+  // Take the memory of a previous image, if any. Only the memory: all the parameters are set again
+  Pyramid previous;
+  previous.swap(evolution_);
+
   // Allocate the dimension of the matrices for the evolution
   for (int i = 0, power = 1; i <= options_.omax - 1; i++, power *= 2) {
     rfactor = 1.0f / power;
@@ -114,6 +149,15 @@ void AKAZEFeatures::Allocate_Memory_Evolution(void) {
       step.octave_ratio = (float)power;
       step.border = cvRound(smax * step.sigma_size) + 1;
 
+      const size_t index = evolution_.size();
+      if (index < previous.size()) {
+        MEvolution &p = previous[index];
+        step.Lx = p.Lx;
+        step.Ly = p.Ly;
+        step.Lt = p.Lt;
+        step.Ldet = p.Ldet;
+        step.maxima.swap(p.maxima);
+      }
       evolution_.push_back(step);
     }
   }
@@ -321,145 +365,6 @@ non_linear_diffusion_step(InputArray Lt_, InputArray Lf_, OutputArray Lstep_, fl
   Mat Lf = Lf_.getMat();
   Mat Lstep = Lstep_.getMat();
   parallel_for_(Range(0, Lt.rows), NonLinearScalarDiffusionStep(Lt, Lf, Lstep, step_size));
-}
-
-/**
- * @brief Fused FED step for one row: dst = Lt + step_size * Lstep
- * @details Same arithmetic as nld_step_scalar_one_lane() followed by add(Lt, Lstep),
- * but in a single pass and without the intermediate Lstep image.
- * lt_a/lf_a (row above) is NULL for the top row and lt_b/lf_b (row below) is NULL
- * for the bottom row. dst must not alias the input rows.
- */
-static inline void
-nld_step_fused_row(const float* lt_a, const float* lt_c, const float* lt_b,
-                   const float* lf_a, const float* lf_c, const float* lf_b,
-                   float* dst, int width, float step_size)
-{
-  const int cols = width - 2;
-  float step_r = 0.f;
-
-  if (!lt_a || !lt_b) {
-    // top or bottom row: the corners are not updated
-    const float *lt_n = lt_a ? lt_a : lt_b, *lf_n = lf_a ? lf_a : lf_b;
-    dst[0] = lt_c[0] + 0.0f;
-    for (int j = 1; j <= cols; j++) {
-      step_r = (lf_c[j] + lf_c[j + 1])*(lt_c[j + 1] - lt_c[j]) +
-               (lf_c[j] + lf_c[j - 1])*(lt_c[j - 1] - lt_c[j]) +
-               (lf_c[j] + lf_n[j    ])*(lt_n[j    ] - lt_c[j]);
-      dst[j] = lt_c[j] + step_r * step_size;
-    }
-    dst[cols + 1] = lt_c[cols + 1] + 0.0f;
-    return;
-  }
-
-  // The left-most column
-  step_r = (lf_c[0] + lf_c[1])*(lt_c[1] - lt_c[0]) +
-           (lf_c[0] + lf_b[0])*(lt_b[0] - lt_c[0]) +
-           (lf_c[0] + lf_a[0])*(lt_a[0] - lt_c[0]);
-  dst[0] = lt_c[0] + step_r * step_size;
-
-  // The middle columns
-  int j = 1;
-#if (CV_SIMD || CV_SIMD_SCALABLE)
-  const int vlanes = VTraits<v_float32>::vlanes();
-  const v_float32 vstep = vx_setall_f32(step_size);
-  for (; j <= cols + 1 - vlanes; j += vlanes)
-  {
-    v_float32 c_t = vx_load(lt_c + j), c_f = vx_load(lf_c + j);
-    v_float32 r = v_mul(v_add(c_f, vx_load(lf_c + j + 1)), v_sub(vx_load(lt_c + j + 1), c_t));
-    r = v_add(r, v_mul(v_add(c_f, vx_load(lf_c + j - 1)), v_sub(vx_load(lt_c + j - 1), c_t)));
-    r = v_add(r, v_mul(v_add(c_f, vx_load(lf_b + j)), v_sub(vx_load(lt_b + j), c_t)));
-    r = v_add(r, v_mul(v_add(c_f, vx_load(lf_a + j)), v_sub(vx_load(lt_a + j), c_t)));
-    v_store(dst + j, v_add(c_t, v_mul(r, vstep)));
-  }
-#endif
-  for (; j <= cols; j++)
-  {
-    step_r = (lf_c[j] + lf_c[j + 1])*(lt_c[j + 1] - lt_c[j]) +
-             (lf_c[j] + lf_c[j - 1])*(lt_c[j - 1] - lt_c[j]) +
-             (lf_c[j] + lf_b[j    ])*(lt_b[j    ] - lt_c[j]) +
-             (lf_c[j] + lf_a[j    ])*(lt_a[j    ] - lt_c[j]);
-    dst[j] = lt_c[j] + step_r * step_size;
-  }
-
-  // The right-most column
-  const int r = cols + 1;
-  step_r = (lf_c[r] + lf_c[r - 1])*(lt_c[r - 1] - lt_c[r]) +
-           (lf_c[r] + lf_b[r    ])*(lt_b[r    ] - lt_c[r]) +
-           (lf_c[r] + lf_a[r    ])*(lt_a[r    ] - lt_c[r]);
-  dst[r] = lt_c[r] + step_r * step_size;
-}
-
-/**
- * @brief Performs all the FED steps of one evolution level: Lout = FED(Lstart)
- * @details Big images are processed in row stripes; each stripe runs all the steps
- * while it is in cache (temporal blocking), recomputing a halo of one row per
- * remaining step. Small images (already in cache, but with many steps) are processed
- * step by step, each step in parallel. Every pixel is computed exactly as in the
- * original step-by-step scheme.
- */
-static void
-fed_cycle(const Mat& Lstart, const Mat& Lflow, const std::vector<float>& tsteps, Mat& Lout,
-          TLSData<ScratchBuffers>& scratch, Mat* tmp_buf)
-{
-  CV_INSTRUMENT_REGION();
-
-  const int rows = Lstart.rows, cols = Lstart.cols;
-  const int nsteps = (int)tsteps.size();
-  CV_Assert(nsteps > 0 && rows >= 2 && cols >= 2);
-  Lout.create(Lstart.size(), CV_32F);
-
-  // Stripe height: the halo costs nsteps*(nsteps-1) extra rows per stripe, keep it below ~50%
-  const int min_rows = std::max(32, 2 * nsteps * (nsteps - 1));
-  const int nstripes = std::max(1, std::min(rows / min_rows, std::max(getNumThreads() * 4, rows / 64)));
-  const size_t level_bytes = (size_t)rows * cols * sizeof(float);
-  if (level_bytes < ((size_t)1 << 21) || (nstripes < getNumThreads() && nstripes < 8)) {
-    Mat src = Lstart;
-    for (int s = 0; s < nsteps; s++) {
-      const float step_size = tsteps[s] * 0.5f;
-      Mat dst = s == nsteps - 1 ? Lout : scratchMat(tmp_buf[s & 1], Lstart.size());
-      parallel_for_rows(rows, [&](int y0, int y1) {
-        for (int y = y0; y < y1; y++)
-          nld_step_fused_row(y > 0 ? src.ptr<float>(y - 1) : NULL, src.ptr<float>(y),
-                             y < rows - 1 ? src.ptr<float>(y + 1) : NULL,
-                             y > 0 ? Lflow.ptr<float>(y - 1) : NULL, Lflow.ptr<float>(y),
-                             y < rows - 1 ? Lflow.ptr<float>(y + 1) : NULL,
-                             dst.ptr<float>(y), cols, step_size);
-      }, 8);
-      src = dst;
-    }
-    return;
-  }
-
-  parallel_for_(Range(0, nstripes), [&](const Range& range) {
-    ScratchBuffers *sb = scratch.get();
-    for (int t = range.start; t < range.end; t++) {
-      const int r0 = t * rows / nstripes, r1 = (t + 1) * rows / nstripes;
-      // rows [b0, b1) of the intermediate results are kept in the stripe buffers
-      const int b0 = std::max(0, r0 - nsteps), b1 = std::min(rows, r1 + nsteps);
-      Mat buf[2] = { scratchMat(sb->buf[0], Size(cols, b1 - b0)), scratchMat(sb->buf[1], Size(cols, b1 - b0)) };
-
-      for (int s = 0; s < nsteps; s++) {
-        const float step_size = tsteps[s] * 0.5f;
-        const Mat &src = s == 0 ? Lstart : buf[(s - 1) & 1];
-        const int src_ofs = s == 0 ? 0 : b0;
-        Mat &dst = s == nsteps - 1 ? Lout : buf[s & 1];
-        const int dst_ofs = s == nsteps - 1 ? 0 : b0;
-        // rows still needed by the remaining steps
-        const int lo = std::max(0, r0 - (nsteps - 1 - s)), hi = std::min(rows, r1 + (nsteps - 1 - s));
-        for (int y = lo; y < hi; y++) {
-          nld_step_fused_row(
-            y > 0 ? src.ptr<float>(y - 1 - src_ofs) : NULL,
-            src.ptr<float>(y - src_ofs),
-            y < rows - 1 ? src.ptr<float>(y + 1 - src_ofs) : NULL,
-            y > 0 ? Lflow.ptr<float>(y - 1) : NULL,
-            Lflow.ptr<float>(y),
-            y < rows - 1 ? Lflow.ptr<float>(y + 1) : NULL,
-            dst.ptr<float>(y - dst_ofs), cols, step_size);
-        }
-      }
-    }
-  }, nstripes);
 }
 
 /**
@@ -692,7 +597,7 @@ convertScalePyramid(const std::vector<Evolution<MatTypeSrc> >& src, std::vector<
  */
 static void
 create_nonlinear_scale_space_cpu(InputArray image, const AKAZEOptions &options,
-  const std::vector<std::vector<float > > &tsteps_evolution, Pyramid &evolution);
+  const std::vector<std::vector<float > > &tsteps_evolution, AKAZEBuffers &buffers);
 
 void AKAZEFeatures::Create_Nonlinear_Scale_Space(InputArray image)
 {
@@ -706,7 +611,7 @@ void AKAZEFeatures::Create_Nonlinear_Scale_Space(InputArray image)
     convertScalePyramid(uPyr, evolution_);
   } else {
     // CPU version
-    create_nonlinear_scale_space_cpu(image, options_, tsteps_, evolution_);
+    create_nonlinear_scale_space_cpu(image, options_, tsteps_, buffers_);
   }
 }
 
@@ -830,215 +735,24 @@ Compute_Determinant_Hessian_Response(UMatPyramid &evolution) {
 }
 
 /**
- * @brief One row of the multiscale derivative filters, exploiting their sparsity
- * @details For scale > 1 the kernels of compute_derivative_kernels() have only three
- * non-zero taps, at -scale, 0 and +scale. With deriv_x the result is
- * sepFilter2D(src, DxKx, DxKy) (difference along x, smoothing along y), otherwise
- * sepFilter2D(src, DyKx, DyKy). Border: BORDER_REFLECT_101, as sepFilter2D.
- * @note Not bit-exact with sepFilter2D: the sums are done in a different order.
- * @param buf temporary of at least src.cols + 2*scale floats
- */
-static void
-sparse_derivative_row(const Mat& src, int y, bool deriv_x, int scale, float* buf, float* dst)
-{
-  const float w = 10.0f / 3.0f;
-  const float a = 1.0f / (2.0f * scale * (w + 2.0f)), b = w * a;
-  const int rows = src.rows, cols = src.cols;
-  const float *up = src.ptr<float>(borderInterpolate(y - scale, rows, BORDER_REFLECT_101));
-  const float *c = src.ptr<float>(y);
-  const float *dn = src.ptr<float>(borderInterpolate(y + scale, rows, BORDER_REFLECT_101));
-  float *v = buf + scale;
-
-  // vertical pass
-  if (deriv_x)
-    for (int x = 0; x < cols; x++)
-      v[x] = a * (up[x] + dn[x]) + b * c[x];
-  else
-    for (int x = 0; x < cols; x++)
-      v[x] = dn[x] - up[x];
-
-  // horizontal border
-  for (int k = 1; k <= scale; k++) {
-    v[-k] = v[borderInterpolate(-k, cols, BORDER_REFLECT_101)];
-    v[cols - 1 + k] = v[borderInterpolate(cols - 1 + k, cols, BORDER_REFLECT_101)];
-  }
-
-  // horizontal pass
-  if (deriv_x)
-    for (int x = 0; x < cols; x++)
-      dst[x] = v[x + scale] - v[x - scale];
-  else
-    for (int x = 0; x < cols; x++)
-      dst[x] = a * (v[x - scale] + v[x + scale]) + b * v[x];
-}
-
-/**
- * @brief Computes the multiscale first derivatives Lx, Ly of one level from its smoothed image
- * @details Same filters as DeterminantHessianResponse<Mat>, in parallel over row stripes.
- */
-static void
-hessian_first_derivatives(MEvolution &e, const Mat &Lsmooth)
-{
-  Mat DxKx, DxKy, DyKx, DyKy;
-  compute_derivative_kernels(DxKx, DxKy, 1, 0, e.sigma_size);
-  compute_derivative_kernels(DyKx, DyKy, 0, 1, e.sigma_size);
-  e.Lx.create(Lsmooth.size(), CV_32F);
-  e.Ly.create(Lsmooth.size(), CV_32F);
-  if (e.sigma_size > 1) {
-    const int scale = e.sigma_size;
-    parallel_for_rows(Lsmooth.rows, [&](int r0, int r1) {
-      std::vector<float> buf(Lsmooth.cols + 2 * scale);
-      for (int y = r0; y < r1; y++) {
-        sparse_derivative_row(Lsmooth, y, true, scale, buf.data(), e.Lx.ptr<float>(y));
-        sparse_derivative_row(Lsmooth, y, false, scale, buf.data(), e.Ly.ptr<float>(y));
-      }
-    });
-    return;
-  }
-  parallel_for_rows(Lsmooth.rows, [&](int r0, int r1) {
-    const Mat src = Lsmooth.rowRange(r0, r1);
-    Mat Lx = e.Lx.rowRange(r0, r1);
-    Mat Ly = e.Ly.rowRange(r0, r1);
-    sepFilter2D(src, Lx, CV_32F, DxKx, DxKy);
-    sepFilter2D(src, Ly, CV_32F, DyKx, DyKy);
-  });
-}
-
-/**
- * @brief Computes the detector response Ldet of all levels from their first derivatives
- * @note We use the Hessian determinant as the feature detector response
- * @details Same filters as DeterminantHessianResponse<Mat>, but the work is split into
- * row stripes of all levels, so the large levels of the first octave do not serialize
- * the computation. The second derivatives are stripe-local temporaries.
- */
-static void
-hessian_determinants(Pyramid &evolution)
-{
-  struct Stripe { int level, row_begin, row_end; };
-  const int nlevels = (int)evolution.size();
-  std::vector<Mat> DxKx(nlevels), DxKy(nlevels), DyKx(nlevels), DyKy(nlevels);
-  std::vector<Stripe> stripes;
-  const int stripe_rows = 64;
-  for (int i = 0; i < nlevels; i++) {
-    MEvolution &e = evolution[i];
-    CV_Assert(!e.Lx.empty() && !e.Ly.empty());
-    compute_derivative_kernels(DxKx[i], DxKy[i], 1, 0, e.sigma_size);
-    compute_derivative_kernels(DyKx[i], DyKy[i], 0, 1, e.sigma_size);
-    e.Ldet.create(e.Lx.size(), CV_32F);
-    const int rows = e.Lx.rows;
-    const int n = std::max(1, rows / stripe_rows);
-    for (int k = 0; k < n; k++)
-      stripes.push_back({i, k * rows / n, (k + 1) * rows / n});
-  }
-  // biggest stripes first for better load balance
-  std::stable_sort(stripes.begin(), stripes.end(), [&](const Stripe& a, const Stripe& b) {
-    return (size_t)(a.row_end - a.row_begin) * evolution[a.level].Lx.cols >
-           (size_t)(b.row_end - b.row_begin) * evolution[b.level].Lx.cols;
-  });
-
-  TLSData<ScratchBuffers> scratch;
-  parallel_for_(Range(0, (int)stripes.size()), [&](const Range& range) {
-    ScratchBuffers *sb = scratch.get();
-    for (int s = range.start; s < range.end; s++) {
-      const Stripe &st = stripes[s];
-      MEvolution &e = evolution[st.level];
-      const Size sz(e.Lx.cols, st.row_end - st.row_begin);
-      Mat Lxx = scratchMat(sb->buf[0], sz), Lxy = scratchMat(sb->buf[1], sz), Lyy = scratchMat(sb->buf[2], sz);
-      if (e.sigma_size > 1) {
-        const int scale = e.sigma_size;
-        float *buf = scratchMat(sb->buf[3], Size(e.Lx.cols + 2 * scale, 1)).ptr<float>();
-        for (int y = st.row_begin; y < st.row_end; y++) {
-          sparse_derivative_row(e.Lx, y, true, scale, buf, Lxx.ptr<float>(y - st.row_begin));
-          sparse_derivative_row(e.Lx, y, false, scale, buf, Lxy.ptr<float>(y - st.row_begin));
-          sparse_derivative_row(e.Ly, y, false, scale, buf, Lyy.ptr<float>(y - st.row_begin));
-        }
-      }
-      else {
-        const Mat Lx = e.Lx.rowRange(st.row_begin, st.row_end);
-        const Mat Ly = e.Ly.rowRange(st.row_begin, st.row_end);
-        sepFilter2D(Lx, Lxx, CV_32F, DxKx[st.level], DxKy[st.level]);
-        sepFilter2D(Lx, Lxy, CV_32F, DyKx[st.level], DyKy[st.level]);
-        sepFilter2D(Ly, Lyy, CV_32F, DyKx[st.level], DyKy[st.level]);
-      }
-
-      // determinant scaled by sigma, as compute_determinant()
-      const float sigma = (float)(e.sigma_size * e.sigma_size * e.sigma_size * e.sigma_size);
-      const int cols = Lxx.cols;
-      for (int y = 0; y < Lxx.rows; y++) {
-        const float *lxx = Lxx.ptr<float>(y), *lxy = Lxy.ptr<float>(y), *lyy = Lyy.ptr<float>(y);
-        float *ldet = e.Ldet.ptr<float>(st.row_begin + y);
-        int x = 0;
-#if (CV_SIMD || CV_SIMD_SCALABLE)
-        const int vlanes = VTraits<v_float32>::vlanes();
-        const v_float32 vsigma = vx_setall_f32(sigma);
-        for (; x <= cols - vlanes; x += vlanes) {
-          v_float32 vxy = vx_load(lxy + x);
-          v_store(ldet + x, v_mul(v_sub(v_mul(vx_load(lxx + x), vx_load(lyy + x)), v_mul(vxy, vxy)), vsigma));
-        }
-#endif
-        for (; x < cols; x++)
-          ldet[x] = (lxx[x] * lyy[x] - lxy[x] * lxy[x]) * sigma;
-      }
-    }
-  }, (double)stripes.size());
-}
-
-/**
  * @brief Parallel version of compute_kcontrast() working directly on the input image
- * @details Smooths the image, computes Scharr gradients and their histogram per
- * row stripe; gives the same result as the sequential version.
+ * @details Smooths the image and computes the Scharr gradients and their histogram per row stripe
  */
 static float
-compute_kcontrast_parallel(const Mat& img, float perc, int nbins, Mat& buf0, Mat& buf1)
+compute_kcontrast_cpu(const Mat& img, float perc, int nbins, const float* gauss5, Mat& modgs, TLSData<ScratchBuffer>& scratch)
 {
   CV_INSTRUMENT_REGION();
   CV_Assert(nbins > 2);
   CV_Assert(!img.empty());
 
-  Mat Lsmooth = scratchMat(buf0, img.size());
-  parallel_for_rows(img.rows, [&](int r0, int r1) {
-    Mat dst = Lsmooth.rowRange(r0, r1);
-    GaussianBlur(img.rowRange(r0, r1), dst, Size(5, 5), 1.0f, 1.0f, BORDER_REPLICATE);
-  });
-
   // square roots of dot product of the inner pixels
   if (img.rows <= 2 || img.cols <= 2)
     return 0.03f;
-  Mat modgs = scratchMat(buf1, Size(img.cols - 2, img.rows - 2));
+  modgs.create(img.rows - 2, img.cols - 2, CV_32F);
   Mutex mtx;
   float hmax = 0.0f;
-  TLSData<ScratchBuffers> scratch;
   parallel_for_rows(modgs.rows, [&](int r0, int r1) {
-    ScratchBuffers *sb = scratch.get();
-    Mat Lx = scratchMat(sb->buf[0], Size(img.cols, r1 - r0));
-    Mat Ly = scratchMat(sb->buf[1], Size(img.cols, r1 - r0));
-    const Mat src = Lsmooth.rowRange(r0 + 1, r1 + 1);
-    Scharr(src, Lx, CV_32F, 1, 0, 1, 0, BORDER_DEFAULT);
-    Scharr(src, Ly, CV_32F, 0, 1, 1, 0, BORDER_DEFAULT);
-    float lmax = 0.0f;
-    const int cols = modgs.cols;
-    for (int i = 0; i < r1 - r0; i++) {
-      const float *lx = Lx.ptr<float>(i) + 1;
-      const float *ly = Ly.ptr<float>(i) + 1;
-      float *modg = modgs.ptr<float>(r0 + i);
-      int j = 0;
-#if (CV_SIMD || CV_SIMD_SCALABLE)
-      const int vlanes = VTraits<v_float32>::vlanes();
-      v_float32 vmax = vx_setzero_f32();
-      for (; j <= cols - vlanes; j += vlanes) {
-        v_float32 x = vx_load(lx + j), y = vx_load(ly + j);
-        v_float32 d = v_sqrt(v_add(v_mul(x, x), v_mul(y, y)));
-        v_store(modg + j, d);
-        vmax = v_max(vmax, d);
-      }
-      lmax = std::max(lmax, v_reduce_max(vmax));
-#endif
-      for (; j < cols; j++) {
-        float dist = sqrtf(lx[j] * lx[j] + ly[j] * ly[j]);
-        modg[j] = dist;
-        lmax = std::max(lmax, dist);
-      }
-    }
+    float lmax = gradient_stripe(img, gauss5, modgs, r0, r1, scratch.getRef().buf);
     AutoLock lock(mtx);
     hmax = std::max(hmax, lmax);
   });
@@ -1049,14 +763,8 @@ compute_kcontrast_parallel(const Mat& img, float perc, int nbins, Mat& buf0, Mat
   // Compute the bin numbers: the value range [0, hmax] -> [0, nbins-1] and count up histogram
   std::vector<int> hist(nbins, 0);
   parallel_for_rows(modgs.rows, [&](int r0, int r1) {
-    Mat m = modgs.rowRange(r0, r1);
-    m *= (nbins - 1) / hmax;
     std::vector<int> lhist(nbins, 0);
-    for (int i = 0; i < m.rows; i++) {
-      const float *modg = m.ptr<float>(i);
-      for (int j = 0; j < m.cols; j++)
-        lhist[(int)modg[j]]++;
-    }
+    histogram_stripe(modgs, (nbins - 1) / hmax, r0, r1, lhist.data(), nbins);
     AutoLock lock(mtx);
     for (int k = 0; k < nbins; k++)
       hist[k] += lhist[k];
@@ -1078,26 +786,30 @@ compute_kcontrast_parallel(const Mat& img, float perc, int nbins, Mat& buf0, Mat
 
 /**
  * @brief CPU version of create_nonlinear_scale_space()
- * @details Produces the same pyramid, but every filtering stage runs in parallel
- * over row stripes, Scharr derivatives are fused with the diffusivity, and the
- * FED steps are fused with the update (no Lstep image, no copies of Lt).
+ * @details Every level is computed in parallel over row stripes. In each stripe, all the
+ * stages of the level are done in a single pass, see akazeLevelStripe()
  */
 static void
 create_nonlinear_scale_space_cpu(InputArray image, const AKAZEOptions &options,
-  const std::vector<std::vector<float > > &tsteps_evolution, Pyramid &evolution)
+  const std::vector<std::vector<float > > &tsteps_evolution, AKAZEBuffers &buffers)
 {
+  Pyramid &evolution = buffers.evolution;
   CV_INSTRUMENT_REGION();
   CV_Assert(evolution.size() > 0);
 
   // convert input to grayscale float image if needed
+  // img may be the input image itself, so buffers.img cannot be used directly
   Mat img;
   {
     Mat gray = image.getMat();
-    if (gray.channels() > 1)
-      cvtColor(gray, gray, COLOR_BGR2GRAY);
+    if (gray.channels() > 1) {
+      cvtColor(gray, buffers.gray, COLOR_BGR2GRAY);
+      gray = buffers.gray;
+    }
     if (gray.depth() == CV_8U || gray.depth() == CV_16U) {
       const double scale = gray.depth() == CV_8U ? 1.0 / 255.0 : 1.0 / 65535.0;
-      img.create(gray.size(), CV_32F);
+      buffers.img.create(gray.size(), CV_32F);
+      img = buffers.img;
       parallel_for_rows(gray.rows, [&](int r0, int r1) {
         Mat dst = img.rowRange(r0, r1);
         gray.rowRange(r0, r1).convertTo(dst, CV_32F, scale, 0);
@@ -1108,77 +820,86 @@ create_nonlinear_scale_space_cpu(InputArray image, const AKAZEOptions &options,
     }
   }
 
+  TLSData<ScratchBuffer> &scratch = buffers.scratch;
+  AKAZELevelJob job;
+  const Mat g5 = getGaussianKernel(5, 1.0, CV_32F);
+  for (int k = 0; k < 3; k++)
+    job.gauss5[k] = g5.at<float>(2 + k);
+  job.diffusivity = options.diffusivity;
+  job.kcontrast = 1.0f;
+
+  auto compute_level = [&](MEvolution &e) {
+    e.Lx.create(e.size, CV_32F);
+    e.Ly.create(e.size, CV_32F);
+    e.Ldet.create(e.size, CV_32F);
+    job.Lt = e.Lt;
+    job.Lx = e.Lx;
+    job.Ly = e.Ly;
+    job.Ldet = e.Ldet;
+    job.sigma_size = e.sigma_size;
+    job.border = e.border;
+    job.threshold = options.dthreshold;
+    const int rows = e.size.height, nthreads = getNumThreads();
+    // each stripe recomputes some rows around it: do not make more stripes than needed
+    const int nstripes = nthreads <= 1 ? 1 : std::max(1, std::min(rows / 32, nthreads * 2));
+    auto stripe_begin = [&](int t) { return (int)((int64)t * rows / nstripes); };
+    std::vector<std::vector<int> > maxima(nstripes);
+    parallel_for_(Range(0, nstripes), [&](const Range& range) {
+      Mat &buf = scratch.getRef().buf;
+      for (int t = range.start; t < range.end; t++)
+        level_stripe(job, stripe_begin(t), stripe_begin(t + 1), buf, maxima[t]);
+    }, nstripes);
+
+    // the first and last rows of the stripes need rows of the adjacent ones
+    e.maxima.clear();
+    for (int t = 0; t < nstripes; t++) {
+      const int first = stripe_begin(t), last = stripe_begin(t + 1) - 1;
+      if (first >= e.border && first < rows - e.border)
+        find_maxima(e.Ldet, first, e.border, options.dthreshold, e.maxima);
+      e.maxima.insert(e.maxima.end(), maxima[t].begin(), maxima[t].end());
+      if (last > first && last >= e.border && last < rows - e.border)
+        find_maxima(e.Ldet, last, e.border, options.dthreshold, e.maxima);
+    }
+    e.maxima_ready = true;
+  };
+
   // create first level of the evolution
+  // Lt of the first level is its smoothed image (it is never modified)
   MEvolution &e0 = evolution[0];
   const int ksize = getGaussianKernelSize(options.soffset);
-  // Lt of the first level is its smoothed image (it is never modified)
   e0.Lt.create(img.size(), CV_32F);
   parallel_for_rows(img.rows, [&](int r0, int r1) {
     Mat dst = e0.Lt.rowRange(r0, r1);
     GaussianBlur(img.rowRange(r0, r1), dst, Size(ksize, ksize), options.soffset, options.soffset, BORDER_REPLICATE);
   });
-  // The first derivatives of each level are computed as soon as its smoothed image
-  // is ready, so the smoothed images need not be kept in the pyramid
-  hessian_first_derivatives(e0, e0.Lt);
+  compute_level(e0);
 
-  if (evolution.size() == 1) {
-    // we don't need to compute kcontrast factor
-    hessian_determinants(evolution);
-    return;
-  }
+  if (evolution.size() == 1)
+    return; // we don't need to compute kcontrast factor
 
-  // compute the kcontrast factor
-  // buffers reused by all levels (the first level is the biggest one)
-  Mat Lflow_buf, Ltmp_buf[2], Lsmooth_buf;
-  float kcontrast = compute_kcontrast_parallel(img, options.kcontrast_percentile, options.kcontrast_nbins,
-                                               Ltmp_buf[0], Ltmp_buf[1]);
-  img.release();
-  TLSData<ScratchBuffers> scratch;
+  job.kcontrast = compute_kcontrast_cpu(img, options.kcontrast_percentile, options.kcontrast_nbins, job.gauss5, buffers.modgs, scratch);
 
   // Now generate the rest of evolution levels
   for (size_t i = 1; i < evolution.size(); i++) {
     MEvolution &e = evolution[i];
-    const int rows = e.size.height;
+    CV_Assert(!tsteps_evolution[i - 1].empty() && e.size.width >= 2 && e.size.height >= 2);
 
     // Lt before diffusion: the previous level, or half of it on a new octave
-    Mat Lstart;
     if (e.octave > evolution[i - 1].octave) {
-      resize(evolution[i - 1].Lt, Lstart, e.size, 0, 0, INTER_AREA);
-      kcontrast *= 0.75f;
+      if (buffers.halves.size() <= (size_t)e.octave)
+        buffers.halves.resize(e.octave + 1);
+      Mat &half = buffers.halves[e.octave];
+      resize(evolution[i - 1].Lt, half, e.size, 0, 0, INTER_AREA);
+      job.Lstart = half;
+      job.kcontrast *= 0.75f;
     }
     else {
-      Lstart = evolution[i - 1].Lt;
+      job.Lstart = evolution[i - 1].Lt;
     }
-
-    Mat Lsmooth = scratchMat(Lsmooth_buf, e.size);
-    parallel_for_rows(rows, [&](int r0, int r1) {
-      Mat dst = Lsmooth.rowRange(r0, r1);
-      GaussianBlur(Lstart.rowRange(r0, r1), dst, Size(5, 5), 1.0f, 1.0f, BORDER_REPLICATE);
-    });
-
-    // Compute the Gaussian derivatives Lx and Ly and the conductivity equation
-    Mat Lflow = scratchMat(Lflow_buf, e.size);
-    parallel_for_rows(rows, [&](int r0, int r1) {
-      ScratchBuffers *sb = scratch.get();
-      Mat Lx = scratchMat(sb->buf[0], Size(e.size.width, r1 - r0));
-      Mat Ly = scratchMat(sb->buf[1], Size(e.size.width, r1 - r0));
-      const Mat src = Lsmooth.rowRange(r0, r1);
-      Scharr(src, Lx, CV_32F, 1, 0, 1.0, 0, BORDER_DEFAULT);
-      Scharr(src, Ly, CV_32F, 0, 1, 1.0, 0, BORDER_DEFAULT);
-      Mat dst = Lflow.rowRange(r0, r1);
-      compute_diffusivity(Lx, Ly, dst, kcontrast, options.diffusivity);
-    });
-    hessian_first_derivatives(e, Lsmooth);
-
-    // Perform Fast Explicit Diffusion on Lt
-    const std::vector<float> &tsteps = tsteps_evolution[i - 1];
-    if (tsteps.empty())
-      e.Lt = Lstart.clone();
-    else
-      fed_cycle(Lstart, Lflow, tsteps, e.Lt, scratch, Ltmp_buf);
+    job.tsteps = tsteps_evolution[i - 1];
+    e.Lt.create(e.size, CV_32F);
+    compute_level(e);
   }
-
-  hessian_determinants(evolution);
 }
 
 /* ************************************************************************* */
@@ -1192,7 +913,7 @@ void AKAZEFeatures::Feature_Detection(std::vector<KeyPoint>& kpts)
   CV_INSTRUMENT_REGION();
 
   kpts.clear();
-  std::vector<Mat> keypoints_by_layers;
+  std::vector<Mat> &keypoints_by_layers = buffers_.masks;
   std::vector<std::vector<int> > candidates_by_layers;
   Find_Scale_Space_Extrema(keypoints_by_layers, candidates_by_layers);
   Do_Subpixel_Refinement(keypoints_by_layers, candidates_by_layers, kpts);
@@ -1257,26 +978,20 @@ public:
       if (e.border + 1 >= e.Ldet.rows)
         continue;
 
-      const float * prev = e.Ldet.ptr<float>(e.border - 1);
-      const float * curr = e.Ldet.ptr<float>(e.border    );
-      const float * next = e.Ldet.ptr<float>(e.border + 1);
+      std::vector<int> found;
+      if (!e.maxima_ready) {
+        for (int y = e.border; y < e.Ldet.rows - e.border; y++)
+          find_maxima(e.Ldet, y, e.border, dthreshold_, found);
+      }
+      const std::vector<int> &maxima = e.maxima_ready ? e.maxima : found;
+
       const float * ldet = e.Ldet.ptr<float>();
       uchar *mask = kpts.ptr<uchar>();
       const int search_radius = e.sigma_size; // size of keypoint in this level
 
-      for (int y = e.border; y < e.Ldet.rows - e.border; y++) {
-        for (int x = e.border; x < e.Ldet.cols - e.border; x++) {
-          const float value = curr[x];
-
-          // Filter the points with the detector threshold
-          if (value <= dthreshold_)
-            continue;
-          if (value <= curr[x-1] || value <= curr[x+1])
-            continue;
-          if (value <= prev[x-1] || value <= prev[x  ] || value <= prev[x+1])
-            continue;
-          if (value <= next[x-1] || value <= next[x  ] || value <= next[x+1])
-            continue;
+      for (size_t k = 0; k < maxima.size(); k++) {
+          const int x = maxima[k] % e.Ldet.cols, y = maxima[k] / e.Ldet.cols;
+          const float value = ldet[maxima[k]];
 
           int idx = 0;
           // Compare response with the same scale
@@ -1289,12 +1004,7 @@ public:
           }
 
           kpts.at<uchar>(y, x) = 1; // we have a new keypoint
-          candidates.push_back(y * e.Ldet.cols + x);
-        }
-
-        prev = curr;
-        curr = next;
-        next += e.Ldet.cols;
+          candidates.push_back(maxima[k]);
       }
 
       // keep the positions (in raster order) of the keypoints that survived
@@ -1876,53 +1586,6 @@ void Sample_Derivative_Response_Radius6(const Mat &Lx, const Mat &Ly,
 }
 
 /**
- * @brief This function sorts a[] by quantized float values
- * @param a[] Input floating point array to sort
- * @param n The length of a[]
- * @param quantum The interval to convert a[i]'s float values to integers
- * @param nkeys a[i] < nkeys * quantum
- * @param idx[] Output array of the indices: a[idx[i]] forms a sorted array
- * @param cum[] Output array of the starting indices of quantized floats
- * @note The values of a[] in [k*quantum, (k + 1)*quantum) is labeled by
- * the integer k, which is calculated by floor(a[i]/quantum).  After sorting,
- * the values from a[idx[cum[k]]] to a[idx[cum[k+1]-1]] are all labeled by k.
- * This sorting is unstable to reduce the memory access.
- */
-static inline
-void quantized_counting_sort(const float a[], const int n,
-                             const float quantum, const int nkeys,
-                             int idx[/*n*/], int cum[/*nkeys + 1*/])
-{
-  CV_Assert(nkeys > 0);
-  memset(cum, 0, sizeof(cum[0]) * (nkeys + 1));
-
-  // Count up the quantized values
-  for (int i = 0; i < n; i++)
-  {
-    int b = (int)(a[i] / quantum);
-    if (b < 0 || b >= nkeys)
-      b = 0;
-    cum[b]++;
-  }
-
-  // Compute the inclusive prefix sum i.e. the end indices; cum[nkeys] is the total
-  for (int i = 1; i <= nkeys; i++)
-  {
-    cum[i] += cum[i - 1];
-  }
-  CV_Assert(cum[nkeys] == n);
-
-  // Generate the sorted indices; cum[] becomes the exclusive prefix sum i.e. the start indices of keys
-  for (int i = 0; i < n; i++)
-  {
-    int b = (int)(a[i] / quantum);
-    if (b < 0 || b >= nkeys)
-      b = 0;
-    idx[--cum[b]] = i;
-  }
-}
-
-/**
  * @brief This function computes the main orientation for a given keypoint
  * @param kpt Input keypoint
  * @note The orientation is computed using a similar approach as described in the
@@ -1947,63 +1610,9 @@ void Compute_Main_Orientation(KeyPoint& kpt, const Pyramid& evolution)
   float Ang[ang_size];
   hal::fastAtan2(resY, resX, Ang, ang_size, false);
 
-  // Sort by the angles; angles are labeled by slices of 0.15 radian
-  const int slices = 42;
-  const float ang_step = (float)(2.0 * CV_PI / slices);
-  int slice[slices + 1];
-  int sorted_idx[ang_size];
-  quantized_counting_sort(Ang, ang_size, ang_step, slices, sorted_idx, slice);
-
   // Find the main angle by sliding a window of 7-slice size(=PI/3) around the keypoint
-  const int win = 7;
-
-  float maxX = 0.0f, maxY = 0.0f;
-  for (int i = slice[0]; i < slice[win]; i++) {
-    const int idx = sorted_idx[i];
-    maxX += resX[idx];
-    maxY += resY[idx];
-  }
-  float maxNorm = maxX * maxX + maxY * maxY;
-
-  for (int sn = 1; sn <= slices - win; sn++) {
-
-    if (slice[sn] == slice[sn - 1] && slice[sn + win] == slice[sn + win - 1])
-      continue;  // The contents of the window didn't change; don't repeat the computation
-
-    float sumX = 0.0f, sumY = 0.0f;
-    for (int i = slice[sn]; i < slice[sn + win]; i++) {
-      const int idx = sorted_idx[i];
-      sumX += resX[idx];
-      sumY += resY[idx];
-    }
-
-    float norm = sumX * sumX + sumY * sumY;
-    if (norm > maxNorm)
-        maxNorm = norm, maxX = sumX, maxY = sumY;  // Found bigger one; update
-  }
-
-  for (int sn = slices - win + 1; sn < slices; sn++) {
-    int remain = sn + win - slices;
-
-    if (slice[sn] == slice[sn - 1] && slice[remain] == slice[remain - 1])
-      continue;
-
-    float sumX = 0.0f, sumY = 0.0f;
-    for (int i = slice[sn]; i < slice[slices]; i++) {
-      const int idx = sorted_idx[i];
-      sumX += resX[idx];
-      sumY += resY[idx];
-    }
-    for (int i = slice[0]; i < slice[remain]; i++) {
-      const int idx = sorted_idx[i];
-      sumX += resX[idx];
-      sumY += resY[idx];
-    }
-
-    float norm = sumX * sumX + sumY * sumY;
-    if (norm > maxNorm)
-        maxNorm = norm, maxX = sumX, maxY = sumY;
-  }
+  float maxX, maxY;
+  dominant_direction(resX, resY, Ang, ang_size, maxX, maxY);
 
   // Store the final result
   kpt.angle = fastAtan2(maxY, maxX);
@@ -2082,6 +1691,13 @@ void MSURF_Upright_Descriptor_64_Invoker::Get_MSURF_Upright_Descriptor_64(const 
   const Mat Ly = evolution[level].Ly;
   yf = kpt.pt.y / ratio;
   xf = kpt.pt.x / ratio;
+
+  if (pattern_inside(Lx, xf, yf, 12.f * scale)) {
+    CV_Assert(Lx.size() == Ly.size() && Lx.step == Ly.step);
+    const float m[4] = { 1.f, 0.f, 0.f, 1.f };
+    descriptor_msurf(Lx, Ly, xf, yf, (float)scale, 0.f, 0.f, (float)scale, m, desc);
+    return;
+  }
 
   i = -8;
 
@@ -2218,6 +1834,13 @@ void MSURF_Descriptor_64_Invoker::Get_MSURF_Descriptor_64(const KeyPoint& kpt, f
   xf = kpt.pt.x / ratio;
   co = cos(angle);
   si = sin(angle);
+
+  if (pattern_inside(Lx, xf, yf, 12.f * scale)) {
+    CV_Assert(Lx.size() == Ly.size() && Lx.step == Ly.step);
+    const float m[4] = { -si, co, co, si };
+    descriptor_msurf(Lx, Ly, xf, yf, -si * scale, co * scale, co * scale, si * scale, m, desc);
+    return;
+  }
 
   i = -8;
 
@@ -2589,6 +2212,14 @@ void MLDB_Full_Descriptor_Invoker::Get_MLDB_Full_Descriptor(const KeyPoint& kpt,
   float si = sin(angle);
 
   memset(desc, 0, desc_size);
+
+  const MEvolution &e = (*evolution_)[kpt.class_id];
+  if (options_->descriptor_channels == 3 && pattern_size == 10 && pattern_inside(e.Lt, xf, yf, 10 * scale)) {
+    CV_Assert(desc_size == 61 && e.Lx.size() == e.Lt.size() && e.Ly.size() == e.Lt.size());
+    CV_Assert(e.Lx.step == e.Lt.step && e.Ly.step == e.Lt.step);
+    descriptor_mldb(e.Lt, e.Lx, e.Ly, xf, yf, co, si, scale, desc);
+    return;
+  }
 
   // all the grids sample points of the same rotated lattice: sample it once
   int grid_max = pattern_size - 1;

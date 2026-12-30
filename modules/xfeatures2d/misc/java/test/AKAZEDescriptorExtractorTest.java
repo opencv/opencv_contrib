@@ -38,6 +38,14 @@ public class AKAZEDescriptorExtractorTest extends OpenCVTestCase {
         fail("Not yet implemented");
     }
 
+    public void testReuseBuffers() {
+        assertFalse(extractor.getReuseBuffers());
+        extractor.setReuseBuffers(true);
+        assertTrue(extractor.getReuseBuffers());
+        extractor.setReuseBuffers(false);
+        assertFalse(extractor.getReuseBuffers());
+    }
+
     public void testReadYml() {
         String filename = OpenCVTestRunner.getTempFileName("yml");
         writeFile(filename, "%YAML:1.0\n---\nformat: 3\nname: \"Feature2D.AKAZE\"\ndescriptor: 4\ndescriptor_channels: 2\ndescriptor_size: 32\nthreshold: 0.125\noctaves: 3\nsublevels: 5\ndiffusivity: 2\n");

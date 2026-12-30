@@ -1460,6 +1460,21 @@ public:
 
     CV_WRAP virtual void setMaxPoints(int max_points) = 0;
     CV_WRAP virtual int getMaxPoints() const = 0;
+
+    /** @brief Keeps the internal working memory between calls. Disabled by default.
+
+    By default, all the working memory is allocated on each call and released at its end. When this
+    option is enabled, the object keeps it for the next call, which is faster when processing many
+    images of the same size, e.g. the frames of a video. The results are the same.
+
+    @param reuse true to keep the memory. false to release it now and after each call.
+
+    @note The memory kept is proportional to the image size: around 100 bytes per pixel with the default
+    parameters (e.g. 200 MB for a 1920x1080 image). It is released when the object is destroyed or
+    the option is disabled. It has no benefit when the images are processed with OpenCL.
+     */
+    CV_WRAP virtual void setReuseBuffers(bool reuse) = 0;
+    CV_WRAP virtual bool getReuseBuffers() const = 0;
 };
 
 /** @brief Estimates cornerness for prespecified KeyPoints using the FAST algorithm
