@@ -3,6 +3,10 @@
 // of this distribution and at http://opencv.org/license.html.
 #include "test_precomp.hpp"
 #include "opencv2/ximgproc/sparse_match_interpolator.hpp"
+#ifndef OPENCV_DISABLE_THREAD_SUPPORT
+#include <atomic>
+#include <thread>
+#endif
 
 namespace opencv_test { namespace {
 
@@ -132,12 +136,24 @@ TEST(InterpolatorTest, RICSameResultOnAnyNumberOfThreads)
     createRICInterpolator()->interpolate(src, from_points, src1, to_points, flowOneThread);
 
     cv::setNumThreads(4);
-    for (int run = 0; run < 3; ++run)
     {
-        Mat flow;
-        createRICInterpolator()->interpolate(src, from_points, src1, to_points, flow);
-        // the flows still differ by about 5e-6 pixel: allow that, but not a different model
-        EXPECT_LE(cv::norm(flow, flowOneThread, NORM_INF), 0.01) << "run " << run;
+#ifndef OPENCV_DISABLE_THREAD_SUPPORT
+        std::atomic<bool> stop(false);
+        std::thread randCaller([&stop]() { while (!stop) rand(); }); // must not change the flow
+        struct ThreadJoiner
+        {
+            std::atomic<bool>& stop;
+            std::thread& t;
+            ~ThreadJoiner() { stop = true; if (t.joinable()) t.join(); }
+        } joiner{stop, randCaller};
+#endif
+        for (int run = 0; run < 3; ++run)
+        {
+            Mat flow;
+            createRICInterpolator()->interpolate(src, from_points, src1, to_points, flow);
+            // the flows still differ by about 5e-6 pixel: allow that, but not a different model
+            EXPECT_LE(cv::norm(flow, flowOneThread, NORM_INF), 0.01) << "run " << run;
+        }
     }
     cv::setNumThreads(origThreads);
 }
