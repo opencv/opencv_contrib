@@ -1043,6 +1043,19 @@ protected:
 
 TEST(CudaStereo_StereoSGM, regression) { CV_Cuda_StereoSGMTest test; test.safe_run(); }
 
+TEST(CudaStereo_StereoSGM, P2Limit)
+{
+    const cv::cuda::GpuMat image(64, 128, CV_8UC1, cv::Scalar::all(100));
+    cv::cuda::GpuMat disp;
+    cv::Ptr<cv::cuda::StereoSGM> sgm = cv::cuda::createStereoSGM(0, 64, 10, 0);
+    EXPECT_NO_THROW(sgm->compute(image, image, disp));
+    sgm->setP2(224);
+    EXPECT_NO_THROW(sgm->compute(image, image, disp));
+    sgm->setP2(225);
+    EXPECT_THROW(sgm->compute(image, image, disp), cv::Exception);
+    EXPECT_THROW(cv::cuda::createStereoSGM(0, 64, 10, -1)->compute(image, image, disp), cv::Exception);
+}
+
 // Regression for the check_consistency launch-bounds fix.
 // Pre-fix, check_consistency launched dim3(width/16, height/16); integer
 // division floored away a right/bottom strip up to 15 px wide whenever the
