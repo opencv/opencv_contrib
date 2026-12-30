@@ -31,6 +31,7 @@ int main(int argc, char** argv)
         "{corner-model   |      | path to the 64x64 corner ONNX model }"
         "{decoder-model  |      | path to the closed-set decoder ONNX model }"
         "{image          |      | path to the input image }"
+        "{recover-small  |      | look for small markers in large images at source resolution }"
         "{no-display     |      | print detections without opening a window }"
         "{dictionary     |DICT_4X4_50| marker dictionary }";
 
@@ -56,9 +57,11 @@ int main(int argc, char** argv)
     }
 
     //! [detect_aruco_yn]
+    ArucoNNParams params;
+    params.recoverSmallMarkers = parser.has("recover-small");
     Ptr<cv::aruco_nn::ArucoDetectorYN> detector = cv::aruco_nn::ArucoDetectorYN::create(
         detectorModel, cornerModel, decoderModel,
-        getPredefinedDictionary(dictByName(dictName)));
+        getPredefinedDictionary(dictByName(dictName)), params);
 
     std::vector<std::vector<Point2f>> corners;
     std::vector<int> ids;

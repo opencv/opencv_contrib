@@ -56,6 +56,19 @@ TEST(ArucoDetectorYN, single_arm_border_gate)
     EXPECT_TRUE(pipeline::passesBorder(otsu, dark, 4, 1.f));
 }
 
+TEST(ArucoDetectorYN, small_marker_grid_requires_border_and_payload)
+{
+    Mat grid(48, 48, CV_8U, Scalar(0));
+    grid(Rect(8, 8, 32, 8)).setTo(255);
+    const uchar bits[] = {15, 0, 0, 0};
+    EXPECT_TRUE(pipeline::verifyGrid4x4(grid, Mat(), bits));
+    Mat broken = grid.clone();
+    broken(Rect(8, 0, 24, 8)).setTo(255);
+    EXPECT_FALSE(pipeline::verifyGrid4x4(broken, Mat(), bits));
+    grid(Rect(8, 8, 32, 8)).setTo(0);
+    EXPECT_FALSE(pipeline::verifyGrid4x4(grid, Mat(), bits));
+}
+
 TEST(ArucoDetectorYN, corner_roi_includes_last_pixel)
 {
     pipeline::Box b;
@@ -149,6 +162,109 @@ static void pasteMarker(Mat& canvas, const Dictionary& dict, int id,
 static void expectCorner(const Point2f& got, Point2f want, float tol)
 {
     EXPECT_LE(cv::norm(got - want), tol) << "got " << got << " want " << want;
+}
+
+TEST(ArucoDetectorYN, small_markers_are_opt_in)
+{
+    const Dictionary d4 = getPredefinedDictionary(DICT_4X4_50);
+    const Dictionary d6 = getPredefinedDictionary(DICT_6X6_50);
+    ArucoNNParams p;
+    ASSERT_FALSE(p.recoverSmallMarkers);
+    // Isolate the local pass. Cover the exact area boundary and an empty first pass.
+    p.smallFullSize = p.fullImageSize = p.extraImageSize = 0;
+    Ptr<ArucoDetectorYN> det = makeDetector({d4, d6}, p);
+    Mat image(1024, 2048, CV_8UC3, Scalar::all(255));
+    pasteMarker(image, d4, 7, Point(91, 203), 24);
+    pasteMarker(image, d6, 13, Point(1917, 853), 32);
+    std::vector<std::vector<Point2f>> corners, rejected;
+    std::vector<int> ids, dicts;
+    std::vector<float> confidence;
+    det->detectMarkers(image, corners, ids);
+    EXPECT_TRUE(ids.empty());
+    p.recoverSmallMarkers = true;
+    p.smallMaxArea = int(image.total());
+    det->setParams(p);
+    det->detectMarkers(image, corners, ids);
+    EXPECT_TRUE(ids.empty());
+    --p.smallMaxArea;
+    det->setParams(p);
+    det->detectMarkersMultiDict(image, corners, ids, rejected, dicts);
+    ASSERT_EQ(2u, ids.size());
+    ASSERT_EQ(ids.size(), dicts.size());
+    ASSERT_EQ(ids.size(), corners.size());
+    for (size_t i = 0; i < ids.size(); ++i) {
+        const bool first = ids[i] == 7;
+        EXPECT_EQ(first ? 0 : 1, dicts[i]);
+        EXPECT_EQ(first ? 7 : 13, ids[i]);
+        expectCorner(corners[i][0], first ? Point2f(91, 203) : Point2f(1917, 853), 2.f);
+    }
+    EXPECT_NE(ids[0], ids[1]);
+    Mat gray;
+    cvtColor(image, gray, COLOR_BGR2GRAY);
+    det->detectMarkersWithConfidence(gray, corners, ids, confidence, rejected);
+    ASSERT_EQ(1u, ids.size());
+    EXPECT_EQ(7, ids[0]);
+    ASSERT_EQ(1u, confidence.size());
+    EXPECT_GE(confidence[0], 0.f);
+    EXPECT_LE(confidence[0], 1.f);
+    gray.setTo(Scalar::all(255));
+    det->detectMarkers(gray, corners, ids, rejected);
+    EXPECT_TRUE(ids.empty());
+    EXPECT_TRUE(rejected.empty());
+}
+
+TEST(ArucoDetectorYN, small_marker_rotation_and_dictionary_ambiguity)
+{
+    ArucoNNParams p;
+    p.smallFullSize = p.fullImageSize = p.extraImageSize = p.smallMaxArea = 0;
+    p.recoverSmallMarkers = true;
+    p.classicRefine = false;
+    const Dictionary dict = getPredefinedDictionary(DICT_4X4_50);
+    // DICT_4X4_100 starts with the same 50 codewords.
+    Ptr<ArucoDetectorYN> det = makeDetector({dict, getPredefinedDictionary(DICT_4X4_100)}, p);
+    Mat image(240, 320, CV_8UC3, Scalar::all(255));
+    pasteMarker(image, dict, 7, Point(123, 111), 36);
+    Mat marker = image(Rect(123, 111, 36, 36));
+    const Point2f expected[] = {{123, 111}, {158, 111}, {158, 146}, {123, 146}};
+    std::vector<std::vector<Point2f>> corners, rejected;
+    std::vector<int> ids, dicts;
+    for (int r = 0; r < 4; ++r) {
+        det->detectMarkers(image, corners, ids);
+        ASSERT_EQ(1u, ids.size());
+        EXPECT_EQ(7, ids[0]);
+        for (int k = 0; k < 4; ++k)
+            expectCorner(corners[0][k], expected[(r + k) % 4], 3.f);
+        rotate(marker, marker, ROTATE_90_CLOCKWISE);
+    }
+    det->detectMarkersMultiDict(image, corners, ids, rejected, dicts);
+    EXPECT_TRUE(ids.empty());
+    EXPECT_TRUE(dicts.empty());
+    EXPECT_FALSE(rejected.empty());
+}
+
+TEST(ArucoDetectorYN, supplemental_detections_preserve_primary_order)
+{
+    const Dictionary dict = getPredefinedDictionary(DICT_4X4_50);
+    Mat image(1024, 2048, CV_8UC3, Scalar::all(255));
+    pasteMarker(image, dict, 7, Point(800, 300), 180);
+    pasteMarker(image, dict, 4, Point(34, 50), 24);
+    Ptr<ArucoDetectorYN> det = makeDetector({dict});
+    std::vector<std::vector<Point2f>> corners, before;
+    std::vector<int> ids, saved;
+    det->detectMarkers(image, before, saved);
+    ASSERT_FALSE(saved.empty());
+    ArucoNNParams p = det->getParams();
+    p.recoverSmallMarkers = true;
+    det->setParams(p);
+    det->detectMarkers(image, corners, ids);
+    ASSERT_GE(ids.size(), saved.size());
+    ASSERT_EQ(2u, ids.size());
+    for (size_t i = 0; i < saved.size(); ++i) {
+        EXPECT_EQ(saved[i], ids[i]);
+        EXPECT_EQ(before[i], corners[i]);
+    }
+    EXPECT_EQ(1, std::count(ids.begin(), ids.end(), 7));
+    EXPECT_EQ(1, std::count(ids.begin(), ids.end(), 4));
 }
 
 TEST(ArucoDetectorYN, decode_crop_only_controls_single_arm)

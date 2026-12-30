@@ -41,10 +41,11 @@ static Mat makeCanvas(int width, int height, int side)
 
 typedef perf::TestBaseWithParam<bool> ArucoDetectorYN_SkipResolved;
 
-static Ptr<ArucoDetectorYN> makePerfDetector(bool skipResolved)
+static Ptr<ArucoDetectorYN> makePerfDetector(bool skipResolved, bool recoverSmall = false)
 {
     ArucoNNParams params;
     params.skipResolvedProposals = skipResolved;
+    params.recoverSmallMarkers = recoverSmall;
     return ArucoDetectorYN::create(perfModel("aruco_yunet_w32.onnx"),
                                    perfModel("aruco_corner_hm_int8.onnx"),
                                    perfModel("aruco_decoder_md64.onnx"),
@@ -75,6 +76,25 @@ PERF_TEST_P(ArucoDetectorYN_SkipResolved, detect_4k, testing::Bool())
 
     declare.in(img);
     TEST_CYCLE() det->detectMarkers(img, corners, ids, rejected);
+    ASSERT_FALSE(ids.empty());
+    SANITY_CHECK_NOTHING();
+}
+
+typedef perf::TestBaseWithParam<bool> ArucoDetectorYN_RecoverSmall;
+
+PERF_TEST_P(ArucoDetectorYN_RecoverSmall, detect_mixed_sizes_4k, testing::Bool())
+{
+    Ptr<ArucoDetectorYN> det = makePerfDetector(false, GetParam());
+    const Dictionary dict = getPredefinedDictionary(DICT_4X4_50);
+    Mat img(2160, 3840, CV_8UC3, Scalar::all(255));
+    pastePerfMarker(img, dict, 7, Point(200, 200), 180);
+    for (int i = 0; i < 12; ++i)
+        pastePerfMarker(img, dict, 10 + i, Point(600 + 700 * (i % 4), 240 + 700 * (i / 4)), 24);
+
+    std::vector<std::vector<Point2f>> corners;
+    std::vector<int> ids;
+    declare.in(img);
+    TEST_CYCLE() det->detectMarkers(img, corners, ids);
     ASSERT_FALSE(ids.empty());
     SANITY_CHECK_NOTHING();
 }

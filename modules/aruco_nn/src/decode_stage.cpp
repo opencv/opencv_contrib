@@ -66,16 +66,27 @@ static Quad orderQuad(const Quad& in)
     return out;
 }
 
+static Mat warpMarker(const Mat& gray, const Quad& ordered)
+{
+    const Point2f dst[] = {{0, 0}, {63, 0}, {63, 63}, {0, 63}};
+    Mat warp;
+    warpPerspective(gray, warp, getPerspectiveTransform(ordered.data(), dst),
+                    Size(64, 64), INTER_LINEAR, BORDER_REPLICATE);
+    return warp;
+}
+
 struct NeuralDecoder::Impl
 {
     dnn::Net net;
     std::map<int, std::vector<Code>> codes;
+    std::vector<int> correctionLimits;
 
     Impl(const dnn::Net& model, const std::vector<Dictionary>& dicts)
         : net(model)
     {
         for (size_t di = 0; di < dicts.size(); ++di) {
             const Dictionary& d = dicts[di];
+            correctionLimits.push_back(d.maxCorrectionBits);
             const int size = d.markerSize;
             if (size < 4 || size > 7) continue;
             auto& book = codes[size];
@@ -109,11 +120,7 @@ bool NeuralDecoder::decode(const Mat& gray, const Quad& quad,
     hit = NeuralHit();
     if (gray.empty()) return false;
     const Quad qo = orderQuad(quad);
-    Mat g64, H;
-    std::vector<Point2f> src(qo.begin(), qo.end());
-    std::vector<Point2f> dst = {{0, 0}, {63, 0}, {63, 63}, {0, 63}};
-    H = getPerspectiveTransform(src, dst);
-    warpPerspective(gray, g64, H, Size(64, 64), INTER_LINEAR, BORDER_REPLICATE);
+    const Mat g64 = warpMarker(gray, qo);
 
     Mat blob = dnn::blobFromImage(g64, 1.0 / 255.0, Size(64, 64), Scalar(),
                                   false, false, CV_32F);
@@ -183,6 +190,59 @@ bool NeuralDecoder::decode(const Mat& gray, const Quad& quad,
     hit.confidence = std::max(0.f, 1.f - bestScore);
     for (int k = 0; k < 4; ++k) hit.quad[k] = qo[(k + hit.rot) % 4];
     return bestScore <= params.decodeHammingGate && !exactViolated;
+}
+
+// Supplemental boxes are very small. Check every configured grid and
+// require a unique dictionary, ID and rotation, even across different sizes.
+// Both threshold images vote for the same codeword at most once.
+bool NeuralDecoder::decodeSmall(const Mat& gray, const Quad& quad, const ArucoNNParams& params,
+                                bool multiDict, NeuralHit& hit) const
+{
+    const Quad ordered = orderQuad(quad);
+    Mat otsu, adaptive;
+    prepareBitImages(warpMarker(gray, ordered), params, otsu, adaptive);
+
+    const Code* best = nullptr;
+    int distance = 0, size = 0;
+    bool tied = false;
+    for (const auto& book : impl_->codes) {
+        const int s = book.first;
+        const Bits first = sampleBits(otsu, s);
+        const Bits second = adaptive.empty() ? Bits() : sampleBits(adaptive, s);
+        for (const Code& code : book.second) {
+            if (!multiDict && code.dict != 0) break;
+            int d = Hamming()(first.data(), code.bits.data(), s);
+            if (!adaptive.empty() && d > 0)
+                d = std::min(d, Hamming()(second.data(), code.bits.data(), s));
+
+            // Compare d / s^2 with the best normalized distance without rounding.
+            const int diff = d * size * size - distance * s * s;
+            if (!best || diff < 0) {
+                best = &code;
+                distance = d;
+                size = s;
+                tied = false;
+            } else if (diff == 0) {
+                tied = true;
+            }
+        }
+    }
+    if (!best || tied || distance > impl_->correctionLimits[best->dict]) return false;
+    const float score = float(distance) / float(size * size);
+    if (!(score <= params.decodeHammingGate) ||
+        (params.exactBitsForSmall && size <= 5 && distance > 0) ||
+        !passesBorder(otsu, adaptive, size, std::max(0.8f, params.decodeBorderMin)))
+        return false;
+    if (size == 4 && !verifyGrid4x4(otsu, adaptive, best->bits.data()))
+        return false;
+
+    hit.id = best->id;
+    hit.dictIndex = best->dict;
+    hit.rot = best->rot;
+    hit.score = score;
+    hit.confidence = 1.f - score;
+    for (int k = 0; k < 4; ++k) hit.quad[k] = ordered[(k + hit.rot) % 4];
+    return true;
 }
 
 float iouQuad(const Quad& a, const Quad& b)

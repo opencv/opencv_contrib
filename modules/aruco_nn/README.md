@@ -82,6 +82,27 @@ minus normalized Hamming distance. A classic hit reports the proposal score.
   so the quantization range stays the same. Only fully resolved batches skip
   corner inference.
 
+### Small markers in large images
+
+Set `params.recoverSmallMarkers = true` in C++ or
+`params.recoverSmallMarkers = True` in Python before creating the detector.
+The sample accepts `--recover-small`. The option is off by default. It applies
+when the image has more than `smallMaxArea` pixels (2,000,000 by default).
+A nonpositive limit allows the extra search at any resolution.
+
+Downscaling a full frame can leave too few pixels per cell to find a marker.
+The extra search ranks local contrast patterns in the original image and
+packs up to 16 crops of 96x96 pixels into one more YuNet input. Only proposal
+detection runs on that mosaic. Corners and grid samples use the original
+image. These small candidates use a direct check against all configured
+grid sizes, with a dark border, a unique best dictionary, ID and rotation,
+and extra cell checks for 4x4 codes. They do not require another model.
+
+The search appends non-overlapping detections after the primary results.
+It adds work on large frames, can miss markers in crowded images and may
+introduce false positives, especially with large 4x4 dictionaries. Check
+the trade-off on representative images before enabling it.
+
 ## Verification
 
 Set `OPENCV_TEST_DATA_PATH` to the `testdata` directory in an opencv_extra
@@ -89,7 +110,8 @@ checkout containing the three files under `cv/dnn/onnx/models/`. The build
 downloads and the test data are separate. Run `opencv_test_aruco_nn` and
 `opencv_perf_aruco_nn`. Check for skipped tests if the models are missing.
 The perf suite exercises both settings of `skipResolvedProposals` on 1080p
-and 4K canvases. For a headless sample run, pass `--no-display` along with
+and 4K canvases and both settings of `recoverSmallMarkers` on a 4K canvas
+with mixed marker sizes. For a headless sample run, pass `--no-display` along with
 `--image=...`, `--detector-model=...`, `--corner-model=...` and
 `--decoder-model=...`.
 

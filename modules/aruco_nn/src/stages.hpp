@@ -45,6 +45,7 @@ struct NeuralHit
     float score = 0.f;       // normalized Hamming
     float confidence = 0.f; // neural match or classic source proposal score
     int src = 0;             // 0 = neural decode, 1 = classicRefine
+    size_t proposal = 0;     // index within the current pass
 };
 
 // Track successful proposals before duplicate removal. A classic hit may
@@ -53,6 +54,7 @@ inline void recordHit(NeuralHit& hit, size_t index, const std::vector<Box>& boxe
                       std::vector<uchar>& decoded, std::vector<NeuralHit>& hits)
 {
     decoded[index] = 1;
+    hit.proposal = index;
     if (hit.src == 1) hit.confidence = boxes[index].score;
     hits.push_back(hit);
 }
@@ -100,11 +102,19 @@ public:
                   const std::vector<Dictionary>& dictionaries);
     bool decode(const Mat& gray, const Quad& quad, const ArucoNNParams& params,
                 bool multiDict, NeuralHit& hit) const;
+    // Strict grid verification for the opt-in high-resolution pass only.
+    bool decodeSmall(const Mat& gray, const Quad& quad, const ArucoNNParams& params,
+                     bool multiDict, NeuralHit& hit) const;
 
 private:
     struct Impl;
     Ptr<Impl> impl_;
 };
+
+void recoverSmallMarkers(const Mat& bgr, const Mat& gray, dnn::Net& detector, dnn::Net& corner,
+                         aruco::ArucoDetector& classic, const NeuralDecoder& decoder,
+                         const ArucoNNParams& params, bool multiDict, std::vector<NeuralHit>& kept,
+                         std::vector<Box>& allBoxes, std::vector<uchar>& allDecoded);
 
 // Return all inside candidates, or the closest eligible outside candidate.
 inline std::vector<size_t> selectClassicCandidates(const Box& b, const Point2f& origin,

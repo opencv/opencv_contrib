@@ -36,6 +36,7 @@ ArucoNNParams::ArucoNNParams()
     skipResolvedProposals = false;
     classicRoiExpand = 0.25;
     classicAssoc = 0.35f;
+    recoverSmallMarkers = false;
 }
 
 namespace {
@@ -222,6 +223,14 @@ private:
             if (!isDup(h)) kept.push_back(h);
         for (const auto& h : hits)
             if (!isDup(h)) kept.push_back(h);
+
+        if (params_.recoverSmallMarkers &&
+            (params_.smallMaxArea <= 0 || bgr.total() > size_t(params_.smallMaxArea))) {
+            if (gray.empty()) cvtColor(bgr, gray, COLOR_BGR2GRAY);
+            detail::recoverSmallMarkers(bgr, gray, detNet_, cornerNet_,
+                                        multiDict ? *classicMulti_ : *classicSingle_, *decoder_,
+                                        params_, multiDict, kept, boxes, decoded);
+        }
 
         std::vector<std::vector<Point2f>> cornerVec;
         std::vector<int> idVec, dictVec;

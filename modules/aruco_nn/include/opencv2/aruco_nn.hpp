@@ -51,6 +51,12 @@ struct CV_EXPORTS_W_SIMPLE ArucoNNParams
     CV_PROP_RW bool skipResolvedProposals;
     CV_PROP_RW double classicRoiExpand;       //!< classic ROI expansion per side (default 0.25)
     CV_PROP_RW float classicAssoc;            //!< classic/neural association radius in marker sides (default 0.35)
+    /** Search for small markers at source resolution when the image area
+     * exceeds smallMaxArea. A nonpositive smallMaxArea allows any image size.
+     * Up to 16 crops of 96x96 pixels share one extra proposal pass. Accepted
+     * markers are appended after the original results. This can increase
+     * runtime and false positives. Disabled by default. */
+    CV_PROP_RW bool recoverSmallMarkers;
     CV_PROP_RW cv::aruco::DetectorParameters detectorParams; //!< base classic parameters used by classicRefine
 
     CV_WRAP ArucoNNParams();
