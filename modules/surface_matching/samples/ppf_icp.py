@@ -43,10 +43,13 @@ Rt = np.vstack((
 )).astype(np.float32)
 
 icp = cv.ppf_match_3d_ICP(100)
+normals = np.tile(np.array([0, 0, 1], dtype=np.float32), (height * width, 1))
 
 I = np.eye(4)
 print("Unaligned error:\t%.6f" % np.linalg.norm(I - Rt))
 for i in range(3):
-    rotated_cloud[i] = np.matmul(Rt[0:3,0:3], cloud[i].T).T + Rt[:3,3].T
-    retval[i], residual[i], pose[i] = icp.registerModelToScene(rotated_cloud[i], cloud[i])
-    print("ICP error:\t\t%.6f" % np.linalg.norm(I - np.matmul(pose[0], Rt)))
+    rot_pts = np.matmul(Rt[0:3,0:3], cloud[i].T).T + Rt[:3,3].T
+    rot_normals = np.matmul(Rt[0:3,0:3], normals.T).T
+    rotated_cloud[i] = np.hstack((rot_pts, rot_normals))
+    retval[i], residual[i], pose[i] = icp.registerModelToScene(rotated_cloud[i], np.hstack((cloud[i], normals)))
+    print("ICP error:\t\t%.6f" % np.linalg.norm(I - np.matmul(pose[i], Rt)))
