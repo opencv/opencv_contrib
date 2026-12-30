@@ -44,7 +44,7 @@ Bits sampleBits(const Mat& bw, int s)
 
 }  // namespace
 
-Quad orderQuad(const Quad& in)
+static Quad orderQuad(const Quad& in)
 {
     Quad q = in;
     Point2f c(0, 0);
