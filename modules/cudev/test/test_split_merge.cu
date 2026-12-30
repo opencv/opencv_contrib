@@ -181,3 +181,23 @@ TYPED_TEST(SplitTest, C4)
 {
     SplitTest<TypeParam>::test_c4();
 }
+
+// Taller than one launch can hold: 65535 blocks of 8 rows
+TEST(TallImage, SplitMerge)
+{
+    const Mat src = randomMat(Size(1, 65536 * 8), CV_8UC3);
+    GpuMat_<uchar3> d_src, dst;
+    GpuMat_<uchar> c0, c1, c2;
+    createContinuous(src.size(), CV_8UC3, d_src);
+    createContinuous(src.size(), CV_8UC1, c0);
+    createContinuous(src.size(), CV_8UC1, c1);
+    createContinuous(src.size(), CV_8UC1, c2);
+    createContinuous(src.size(), CV_8UC3, dst);
+    d_src.upload(src);
+
+    gridSplit(d_src, tie(c0, c1, c2));
+
+    const std::array<GlobPtrSz<uchar>, 3> planes = {globPtr(c0), globPtr(c1), globPtr(c2)};
+    gridMerge(planes, dst);
+    ASSERT_MAT_NEAR(src, dst, 0.0);
+}

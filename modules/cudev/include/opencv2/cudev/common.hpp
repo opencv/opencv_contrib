@@ -46,6 +46,7 @@
 #ifndef OPENCV_CUDEV_COMMON_HPP
 #define OPENCV_CUDEV_COMMON_HPP
 
+#include <algorithm>
 #include <cuda_runtime.h>
 #include "opencv2/core/cuda.hpp"
 #include "opencv2/core/cuda_stream_accessor.hpp"
@@ -82,6 +83,29 @@ __host__ __forceinline__ void checkCudaError(cudaError_t err, const char* file, 
 __host__ __device__ __forceinline__ int divUp(int total, int grain)
 {
     return (total + grain - 1) / grain;
+}
+
+// launchChunks
+
+// A launch takes at most 65535 blocks in grid.y. Splits a taller grid: launch(chunk, first block row of the chunk)
+template <class Launch>
+__host__ void launchChunks(dim3 grid, const Launch& launch)
+{
+    if (grid.x == 0 || grid.y == 0)
+        return;
+
+    unsigned int rem = grid.y;
+    unsigned int y0 = 0;
+
+    while (rem > 0)
+    {
+        const unsigned int chunk = std::min(rem, 65535u);
+        grid.y = chunk;
+        launch(grid, static_cast<int>(y0));
+        CV_CUDEV_SAFE_CALL( cudaGetLastError() );
+        y0 += chunk;
+        rem -= chunk;
+    }
 }
 
 // math constants

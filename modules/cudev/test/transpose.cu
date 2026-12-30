@@ -79,3 +79,18 @@ TEST(Transpose, _32fc3)
 
     ASSERT_MAT_NEAR(dst_gold, dst, 0.0);
 }
+
+// Taller than one launch can hold: 65535 blocks of 16 rows
+TEST(TallImage, Transpose)
+{
+    const Mat src = randomMat(Size(1, 65536 * 16), CV_8UC1);
+    GpuMat_<uchar> d_src;
+    createContinuous(src.size(), CV_8UC1, d_src);
+    d_src.upload(src);
+
+    const GpuMat_<uchar> dst = transpose_(d_src);
+
+    Mat dst_gold;
+    cv::transpose(src, dst_gold);
+    ASSERT_MAT_NEAR(dst_gold, dst, 0.0);
+}
