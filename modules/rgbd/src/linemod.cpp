@@ -3,13 +3,14 @@
 // of this distribution and at http://opencv.org/license.html
 
 // This code is also subject to the license terms in the LICENSE_WillowGarage.md file found in this module's directory
-#include "opencv2/core/hal/intrin.hpp"
+
 #include "precomp.hpp"
+#include "opencv2/core/hal/intrin.hpp"
 
 namespace cv
 {
-namespace linemod
-{
+  namespace linemod
+  {
 
 // struct Feature
 
@@ -913,28 +914,31 @@ void DepthNormal::write(FileStorage& fs) const
 *                                 Response maps                                          *
 \****************************************************************************************/
 
-static void orUnaligned8u(const uchar* src, int src_step,
-                          uchar* dst, int dst_step,
-                          int width, int height)
+  static void orUnaligned8u(const uchar* src, int src_step,
+                            uchar* dst, int dst_step,
+                            int width, int height)
 {
-    for (int r = 0; r < height; ++r)
+  for (int r = 0; r < height; ++r)
+  {
+    int c = 0;
+#if (CV_SIMD || CV_SIMD_SCALABLE)
+    const int vlanes = cv::VTraits<cv::v_uint8>::vlanes();
+    for (; c <= width - vlanes; c += vlanes)
     {
-        int c = 0;
-        for (; c <= width - cv::v_uint8::nlanes; c += cv::v_uint8::nlanes)
-        {
-            cv::v_uint8 v_src = cv::vx_load(src + c);
-            cv::v_uint8 v_dst = cv::vx_load(dst + c);
-            cv::vx_store(dst + c, cv::v_or(v_src, v_dst));
-        }
-
-        for (; c < width; ++c)
-        {
-            dst[c] |= src[c];
-        }
-
-        src += src_step;
-        dst += dst_step;
+      cv::v_uint8 v_src = cv::vx_load(src + c);
+      cv::v_uint8 v_dst = cv::vx_load(dst + c);
+      cv::vx_store(dst + c, cv::v_or(v_src, v_dst));
     }
+#endif
+
+    for (; c < width; ++c)
+    {
+      dst[c] |= src[c];
+    }
+
+    src += src_step;
+    dst += dst_step;
+  }
 }
 /**
  * \brief Spread binary labels in a quantized image.
