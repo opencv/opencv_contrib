@@ -276,6 +276,85 @@ TEST_F(ximgproc_ED, rotatedRect)
     ASSERT_EQ(EPOCHS, passedtests);
 }
 
+// https://github.com/opencv/opencv_contrib/issues/4295
+TEST_F(ximgproc_ED, reuseAfterSmallerImage)
+{
+    Mat image = imread(filename, IMREAD_GRAYSCALE);
+    ASSERT_FALSE(image.empty());
+    Mat smallImage = image(Rect(image.cols / 2, image.rows / 2, 64, 48)).clone();
+    vector<Vec4f> expectedLines;
+    vector<Vec6d> expectedEllipses, ellipses;
+
+    Ptr<EdgeDrawing> newDetector = createEdgeDrawing();
+    newDetector->detectEdges(image);
+    newDetector->detectLines(expectedLines);
+    newDetector->detectEllipses(expectedEllipses);
+
+    detector->detectEdges(smallImage);
+    detector->detectLines(lines);
+    detector->detectEdges(image);
+    detector->detectLines(lines);
+    EXPECT_EQ(expectedLines, lines);
+
+    detector->detectEdges(smallImage);
+    detector->detectLines(lines);
+    detector->detectEdges(image);
+    detector->detectEllipses(ellipses);
+    EXPECT_EQ(expectedEllipses, ellipses);
+}
+
+TEST_F(ximgproc_ED, reuseDifferentSizesAndTinyImages)
+{
+    auto makeSynthetic = [](int w, int h) {
+        Mat img(h, w, CV_8UC1, Scalar(20));
+        if (w >= 20 && h >= 20)
+        {
+            cv::line(img, Point(4, 4), Point(w - 5, h - 5), Scalar(230), 2);
+            cv::line(img, Point(4, h - 5), Point(w - 5, 4), Scalar(210), 2);
+            cv::rectangle(img, Rect(w / 6, h / 6, w / 2, h / 2), Scalar(240), 2);
+            cv::ellipse(img, Point(w / 2, h / 2), Size(std::max(4, w / 3), std::max(2, h / 6)), 15, 0, 360, Scalar(200), 2);
+        }
+        return img;
+    };
+
+    const Size sizes[] = { Size(256, 256), Size(64, 48), Size(50, 20), Size(10, 100), Size(256, 256) };
+    for (const Size& sz : sizes)
+    {
+        SCOPED_TRACE(sz);
+        Mat img = makeSynthetic(sz.width, sz.height);
+        vector<Vec4f> expectedLines, reusedLines;
+        vector<Vec6d> expectedEllipses, reusedEllipses;
+
+        Ptr<EdgeDrawing> fresh = createEdgeDrawing();
+        fresh->detectEdges(img);
+        fresh->detectLines(expectedLines);
+        fresh->detectEllipses(expectedEllipses);
+
+        detector->detectEdges(img);
+        detector->detectLines(reusedLines);
+        detector->detectEllipses(reusedEllipses);
+        EXPECT_EQ(expectedLines, reusedLines);
+        EXPECT_EQ(expectedEllipses, reusedEllipses);
+    }
+
+    // Tiny images (width + height < 8) must never trigger NFALUT(0) heap OOB on fresh or reused detectors.
+    for (const Size& tiny : { Size(1, 1), Size(3, 3), Size(4, 3), Size(5, 5) })
+    {
+        Mat img(tiny, CV_8UC1, Scalar(128));
+        vector<Vec4f> outLines;
+        vector<Vec6d> outEllipses;
+
+        Ptr<EdgeDrawing> fresh = createEdgeDrawing();
+        fresh->detectEdges(img);
+        fresh->detectLines(outLines);
+        fresh->detectEllipses(outEllipses);
+
+        detector->detectEdges(img);
+        detector->detectLines(outLines);
+        detector->detectEllipses(outEllipses);
+    }
+}
+
 TEST_F(ximgproc_ED, detectLinesAndEllipses)
 {
     Mat gray_image;
