@@ -104,11 +104,69 @@ CUDA_TEST_P(Merge, Accuracy)
     }
 }
 
+CUDA_TEST_P(Merge, MultiChannelInputs)
+{
+    std::vector<cv::Mat> src;
+    std::vector<cv::cuda::GpuMat> d_src;
+    for (int i = 0; i < channels; ++i)
+    {
+        src.push_back(randomMat(size, CV_MAKE_TYPE(depth, i % 2 + 1)));
+        d_src.push_back(loadMat(src[i], useRoi));
+    }
+
+    if (depth == CV_64F && !supportFeature(devInfo, cv::cuda::NATIVE_DOUBLE))
+    {
+        try
+        {
+            cv::cuda::GpuMat dst;
+            cv::cuda::merge(d_src, dst);
+        }
+        catch (const cv::Exception& e)
+        {
+            ASSERT_EQ(cv::Error::StsUnsupportedFormat, e.code);
+        }
+    }
+    else
+    {
+        cv::cuda::GpuMat dst;
+        cv::cuda::merge(d_src, dst);
+
+        cv::Mat dst_gold;
+        cv::merge(src, dst_gold);
+
+        EXPECT_MAT_NEAR(dst_gold, dst, 0.0);
+    }
+}
+
+struct MergeSplitEdge : testing::TestWithParam<cv::cuda::DeviceInfo>
+{
+    cv::cuda::DeviceInfo devInfo;
+    virtual void SetUp() CV_OVERRIDE
+    {
+        devInfo = GetParam();
+        cv::cuda::setDevice(devInfo.deviceID());
+    }
+};
+
+CUDA_TEST_P(MergeSplitEdge, InPlaceSingleAndEmptySplit)
+{
+    const cv::Mat src = randomMat(cv::Size(16, 12), CV_8UC3);
+    cv::cuda::GpuMat d_src(src);
+    cv::cuda::merge(&d_src, 1, d_src);
+    EXPECT_MAT_NEAR(src, d_src, 0.0);
+
+    std::vector<cv::cuda::GpuMat> dstVec(2, d_src);
+    cv::cuda::split(cv::cuda::GpuMat(), dstVec);
+    EXPECT_TRUE(dstVec.empty());
+}
+
+INSTANTIATE_TEST_CASE_P(CUDA_Arithm, MergeSplitEdge, ALL_DEVICES);
+
 INSTANTIATE_TEST_CASE_P(CUDA_Arithm, Merge, testing::Combine(
     ALL_DEVICES,
     DIFFERENT_SIZES,
     ALL_DEPTH,
-    testing::Values(1, 2, 3, 4),
+    testing::Values(1, 2, 3, 4, 6, 65),
     WHOLE_SUBMAT));
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -175,7 +233,7 @@ INSTANTIATE_TEST_CASE_P(CUDA_Arithm, Split, testing::Combine(
     ALL_DEVICES,
     DIFFERENT_SIZES,
     ALL_DEPTH,
-    testing::Values(1, 2, 3, 4),
+    testing::Values(1, 2, 3, 4, 6, 65),
     WHOLE_SUBMAT));
 
 ////////////////////////////////////////////////////////////////////////////////
