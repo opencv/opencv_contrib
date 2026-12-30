@@ -980,6 +980,32 @@ int CV_StereoMatchingTest::compareROI(const Rect& calcROI, const Rect& validROI)
 
 //----------------------------------- StereoSGM test -----------------------------------------------------
 
+// https://github.com/opencv/opencv_contrib/issues/3955
+TEST(CudaStereo_StereoSGM, SubpixelSwitch)
+{
+    const int shift = 20;
+    cv::Mat scene(64, 256 + shift, CV_8UC1);
+    cv::theRNG().fill(scene, cv::RNG::UNIFORM, 1, 256);
+    const cv::cuda::GpuMat left(scene.colRange(0, 256)), right(scene.colRange(shift, 256 + shift));
+    const cv::Rect inner(64, 8, 176, 48); // every pixel in it has an exact match
+    cv::cuda::GpuMat disp;
+
+    for (int ndisp : {64, 128, 256})
+    {
+        SCOPED_TRACE(ndisp);
+        // minDisparity is not 0, because correctDisparityRange() scales it too
+        cv::Ptr<cv::cuda::StereoSGM> sgm = cv::cuda::createStereoSGM(3, ndisp);
+        EXPECT_TRUE(sgm->getSubpixel());
+        sgm->compute(left, right, disp);
+        EXPECT_MAT_NEAR(cv::Mat(inner.size(), CV_16SC1, cv::Scalar(shift * cv::StereoMatcher::DISP_SCALE)), disp(inner), 8);
+
+        sgm->setSubpixel(false);
+        EXPECT_FALSE(sgm->getSubpixel());
+        sgm->compute(left, right, disp);
+        EXPECT_MAT_NEAR(cv::Mat(inner.size(), CV_16SC1, cv::Scalar(shift)), disp(inner), 0);
+    }
+}
+
 class CV_Cuda_StereoSGMTest : public CV_StereoMatchingTest
 {
 public:
@@ -1095,7 +1121,7 @@ CUDA_TEST_P(StereoSGM_NonAligned, ConsistencyCheckCoversWholeImage)
     d_disp.download(disp);
 
     // Sentinel emitted by correctDisparityRange for INVALID_DISP pixels
-    // (subpixel = true is hard-wired in stereosgm.cpp):
+    // (subpixel is on by default):
     //     invalid_disp_scaled = (min_disp - 1) * DISP_SCALE
     const int16_t invalid_sentinel = static_cast<int16_t>(
         (min_disp - 1) * cv::StereoMatcher::DISP_SCALE);
