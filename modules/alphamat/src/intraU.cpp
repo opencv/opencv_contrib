@@ -68,14 +68,14 @@ void kdtree_intraU(Mat& img, Mat& tmap, my_vector_of_vectors_t& indm, my_vector_
     // do a knn search with ku  = 5
     const size_t num_results = 5 + 1;
 
-    int N = samples.size();  // no. of unknown samples
+    size_t N = samples.size();  // no. of unknown samples
 
     std::vector<size_t> ret_indexes(num_results);
     std::vector<double> out_dists_sqr(num_results);
     nanoflann::KNNResultSet<double> resultSet(num_results);
 
     indm.resize(N);
-    for (int i = 0; i < N; i++)
+    for (size_t i = 0; i < N; i++)
     {
         resultSet.init(&ret_indexes[0], &out_dists_sqr[0]);
         mat_index.index->findNeighbors(resultSet, &samples[i][0], nanoflann::SearchParameters(10));
@@ -102,11 +102,10 @@ void intraU(Mat& img, my_vector_of_vectors_t& indm, my_vector_of_vectors_t& samp
         std::vector<int>& orig_ind, SparseMatrix<double>& Wuu, SparseMatrix<double>& Duu)
 {
     // input: indm, samples
-    int n = indm.size();  // num of unknown samples
+    size_t n = indm.size();  // num of unknown samples
     CV_LOG_INFO(NULL, "ALPHAMAT: num of unknown samples, n : " << n);
 
-    int i, j, nbr_ind;
-    for (i = 0; i < n; i++)
+    for (size_t i = 0; i < n; i++)
     {
         samples[i][3] *= 1 / 100;
         samples[i][4] *= 1 / 100;
@@ -117,13 +116,13 @@ void intraU(Mat& img, my_vector_of_vectors_t& indm, my_vector_of_vectors_t& samp
     std::vector<T> triplets, td;
 
     double weight;
-    for (i = 0; i < n; i++)
+    for (size_t i = 0; i < n; i++)
     {
-        int num_nbr = indm[i].size();
+        size_t num_nbr = indm[i].size();
         int cMaj_i = findColMajorInd(orig_ind[i], img.rows, img.cols);
-        for (j = 0; j < num_nbr; j++)
+        for (size_t j = 0; j < num_nbr; j++)
         {
-            nbr_ind = indm[i][j];
+            int nbr_ind = indm[i][j];
             int cMaj_nbr_j = findColMajorInd(orig_ind[nbr_ind], img.rows, img.cols);
             weight = max(1 - l1norm(samples[i], samples[j]), 0.0);
 

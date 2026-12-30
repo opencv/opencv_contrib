@@ -50,7 +50,7 @@ void kdtree_CM(Mat& img, my_vector_of_vectors_t& indm, my_vector_of_vectors_t& s
     // do a knn search with cm = 20
     const size_t num_results = 20 + 1;
 
-    int N = unk.size();
+    size_t N = unk.size();
 
     std::vector<size_t> ret_indexes(num_results);
     std::vector<double> out_dists_sqr(num_results);
@@ -77,8 +77,8 @@ void lle(my_vector_of_vectors_t& indm, my_vector_of_vectors_t& samples, float ep
         SparseMatrix<double>& Wcm, SparseMatrix<double>& Dcm, Mat& img)
 {
     CV_LOG_INFO(NULL, "ALPHAMAT: In cm's lle function");
-    int k = indm[0].size();  //number of neighbours that we are considering
-    int n = indm.size();  //number of unknown pixels
+    int k = static_cast<int>(indm[0].size());  //number of neighbours that we are considering
+    size_t n = indm.size();  //number of unknown pixels
 
     typedef Triplet<double> T;
     std::vector<T> triplets, td;
