@@ -294,6 +294,7 @@ namespace pyrlk
 
             b1 = smem1[0];
             b2 = smem2[0];
+            __syncthreads();
 
             float2 delta;
             delta.x = A12 * b2 - A22 * b1;
@@ -488,6 +489,7 @@ namespace pyrlk
 
             b1 = smem1[0];
             b2 = smem2[0];
+            __syncthreads();
 
             float2 delta;
             delta.x = A12 * b2 - A22 * b1;
