@@ -5,6 +5,7 @@
 // This code is also subject to the license terms in the LICENSE_WillowGarage.md file found in this module's directory
 
 #include "precomp.hpp"
+#include <memory>
 
 namespace cv
 {
@@ -664,35 +665,9 @@ multiply_by_K_inv(const Matx<T, 3, 3> & K_inv, U a, U b, U c, Vec<T, 3> &res)
   void delete_normals_impl(void *rgbd_normals_impl_, int method_, int depth);
   void delete_normals_impl(void *rgbd_normals_impl_, int method_, int depth)
   {
-    if (rgbd_normals_impl_ == 0)
-      return;
-    switch (method_)
-    {
-      case RgbdNormals::RGBD_NORMALS_METHOD_LINEMOD:
-      {
-        if (depth == CV_32F)
-          delete reinterpret_cast<const LINEMOD<float> *>(rgbd_normals_impl_);
-        else
-          delete reinterpret_cast<const LINEMOD<double> *>(rgbd_normals_impl_);
-        break;
-      }
-      case RgbdNormals::RGBD_NORMALS_METHOD_SRI:
-      {
-        if (depth == CV_32F)
-          delete reinterpret_cast<const SRI<float> *>(rgbd_normals_impl_);
-        else
-          delete reinterpret_cast<const SRI<double> *>(rgbd_normals_impl_);
-        break;
-      }
-      case (RgbdNormals::RGBD_NORMALS_METHOD_FALS):
-      {
-        if (depth == CV_32F)
-          delete reinterpret_cast<const FALS<float> *>(rgbd_normals_impl_);
-        else
-          delete reinterpret_cast<const FALS<double> *>(rgbd_normals_impl_);
-        break;
-      }
-    }
+    CV_UNUSED(method_);
+    CV_UNUSED(depth);
+    delete static_cast<RgbdNormalsImpl *>(rgbd_normals_impl_);
   }
 
   /** Destructor
@@ -708,39 +683,42 @@ multiply_by_K_inv(const Matx<T, 3, 3> & K_inv, U a, U b, U c, Vec<T, 3> &res)
   {
     CV_Assert(rows > 0 && cols > 0 && (depth == CV_32F || depth == CV_64F));
     CV_Assert(window_size == 1 || window_size == 3 || window_size == 5 || window_size == 7);
-    CV_Assert(K_.cols == 3 && K.rows == 3 && (K.depth() == CV_32F || K.depth() == CV_64F));
+    CV_Assert(K.cols == 3 && K.rows == 3 && (K.depth() == CV_32F || K.depth() == CV_64F));
     CV_Assert(
         method_in == RGBD_NORMALS_METHOD_FALS || method_in == RGBD_NORMALS_METHOD_LINEMOD
         || method_in == RGBD_NORMALS_METHOD_SRI);
+    std::unique_ptr<RgbdNormalsImpl> impl;
     switch (method_in)
     {
       case (RGBD_NORMALS_METHOD_FALS):
       {
         if (depth == CV_32F)
-          rgbd_normals_impl_ = new FALS<float>(rows, cols, window_size, depth, K, RGBD_NORMALS_METHOD_FALS);
+          impl.reset(new FALS<float>(rows, cols, window_size, depth, K, RGBD_NORMALS_METHOD_FALS));
         else
-          rgbd_normals_impl_ = new FALS<double>(rows, cols, window_size, depth, K, RGBD_NORMALS_METHOD_FALS);
+          impl.reset(new FALS<double>(rows, cols, window_size, depth, K, RGBD_NORMALS_METHOD_FALS));
         break;
       }
       case (RGBD_NORMALS_METHOD_LINEMOD):
       {
         if (depth == CV_32F)
-          rgbd_normals_impl_ = new LINEMOD<float>(rows, cols, window_size, depth, K, RGBD_NORMALS_METHOD_LINEMOD);
+          impl.reset(new LINEMOD<float>(rows, cols, window_size, depth, K, RGBD_NORMALS_METHOD_LINEMOD));
         else
-          rgbd_normals_impl_ = new LINEMOD<double>(rows, cols, window_size, depth, K, RGBD_NORMALS_METHOD_LINEMOD);
+          impl.reset(new LINEMOD<double>(rows, cols, window_size, depth, K, RGBD_NORMALS_METHOD_LINEMOD));
         break;
       }
       case RGBD_NORMALS_METHOD_SRI:
       {
         if (depth == CV_32F)
-          rgbd_normals_impl_ = new SRI<float>(rows, cols, window_size, depth, K, RGBD_NORMALS_METHOD_SRI);
+          impl.reset(new SRI<float>(rows, cols, window_size, depth, K, RGBD_NORMALS_METHOD_SRI));
         else
-          rgbd_normals_impl_ = new SRI<double>(rows, cols, window_size, depth, K, RGBD_NORMALS_METHOD_SRI);
+          impl.reset(new SRI<double>(rows, cols, window_size, depth, K, RGBD_NORMALS_METHOD_SRI));
         break;
       }
     }
 
-    reinterpret_cast<RgbdNormalsImpl *>(rgbd_normals_impl_)->cache();
+    impl->cache();
+    delete_normals_impl(rgbd_normals_impl_, method_, depth_);
+    rgbd_normals_impl_ = impl.release();
   }
 
   /** Initializes some data that is cached for later computation
@@ -749,13 +727,10 @@ multiply_by_K_inv(const Matx<T, 3, 3> & K_inv, U a, U b, U c, Vec<T, 3> &res)
   void
   RgbdNormals::initialize() const
   {
-    if (rgbd_normals_impl_ == 0)
+    if (rgbd_normals_impl_ == 0 ||
+        !static_cast<const RgbdNormalsImpl *>(rgbd_normals_impl_)->validate(
+            rows_, cols_, depth_, K_, window_size_, method_))
       initialize_normals_impl(rows_, cols_, depth_, K_, window_size_, method_);
-    else if (!reinterpret_cast<RgbdNormalsImpl *>(rgbd_normals_impl_)->validate(rows_, cols_, depth_, K_, window_size_,
-                                                                                method_)) {
-      delete_normals_impl(rgbd_normals_impl_, method_, depth_);
-      initialize_normals_impl(rows_, cols_, depth_, K_, window_size_, method_);
-    }
   }
 
   /** Given a set of 3d points in a depth image, compute the normals at each point
@@ -816,14 +791,15 @@ multiply_by_K_inv(const Matx<T, 3, 3> & K_inv, U a, U b, U c, Vec<T, 3> &res)
       return;
 
     Mat normals = normals_out.getMat();
+    const RgbdNormalsImpl *impl = static_cast<const RgbdNormalsImpl *>(rgbd_normals_impl_);
     switch (method_)
     {
       case (RGBD_NORMALS_METHOD_FALS):
       {
         if (depth_ == CV_32F)
-          reinterpret_cast<const FALS<float> *>(rgbd_normals_impl_)->compute(points3d, radius, normals);
+          static_cast<const FALS<float> *>(impl)->compute(points3d, radius, normals);
         else
-          reinterpret_cast<const FALS<double> *>(rgbd_normals_impl_)->compute(points3d, radius, normals);
+          static_cast<const FALS<double> *>(impl)->compute(points3d, radius, normals);
         break;
       }
       case RGBD_NORMALS_METHOD_LINEMOD:
@@ -840,17 +816,17 @@ multiply_by_K_inv(const Matx<T, 3, 3> & K_inv, U a, U b, U c, Vec<T, 3> &res)
           depth = points3d_ori;
 
         if (depth_ == CV_32F)
-          reinterpret_cast<const LINEMOD<float> *>(rgbd_normals_impl_)->compute(depth, normals);
+          static_cast<const LINEMOD<float> *>(impl)->compute(depth, normals);
         else
-          reinterpret_cast<const LINEMOD<double> *>(rgbd_normals_impl_)->compute(depth, normals);
+          static_cast<const LINEMOD<double> *>(impl)->compute(depth, normals);
         break;
       }
       case RGBD_NORMALS_METHOD_SRI:
       {
         if (depth_ == CV_32F)
-          reinterpret_cast<const SRI<float> *>(rgbd_normals_impl_)->compute(points3d, radius, normals);
+          static_cast<const SRI<float> *>(impl)->compute(points3d, radius, normals);
         else
-          reinterpret_cast<const SRI<double> *>(rgbd_normals_impl_)->compute(points3d, radius, normals);
+          static_cast<const SRI<double> *>(impl)->compute(points3d, radius, normals);
         break;
       }
     }
