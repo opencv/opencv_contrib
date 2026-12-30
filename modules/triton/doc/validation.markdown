@@ -1,8 +1,8 @@
 Building and checking a Triton contribution {#tutorial_triton_validation}
 =========================================
 
-Choose a check: [source controls](#cpu-only-source-checks), [module off](#module-off),
-[device builds](#enabled-cuda-and-hip), [installed applications](#installed-application-checks).
+Choose a check: [source controls][cpu-only-source-checks], [module off][module-off],
+[device builds][enabled-cuda-and-hip], [installed applications][installed-application-checks].
 
 These are explicit checks, not automatic first-use actions. Use the same paired
 OpenCV/contrib source snapshot throughout and save commands, environment, source
@@ -28,7 +28,7 @@ than reformatted separately. Documentation generation is a separate check; state
 whether it covers the module pages or the complete OpenCV website.
 
 <a id="cpu-only-source-checks"></a>
-CPU-only source checks
+CPU-only source checks {#triton_cpu_only_source_checks}
 ----------------------
 
 On Linux with Python 3 and a C++17 compiler, from the contrib root:
@@ -63,7 +63,7 @@ fixtures. An expected guard image is constructed at the actual destination type;
 16U data is never interpreted as float.
 
 <a id="module-off"></a>
-Module off
+Module off {#triton_module_off}
 ----------
 
 Use a new out-of-source directory. Here `OPENCV_SRC`, `CONTRIB_SRC` and `BUILD_OFF`
@@ -86,7 +86,7 @@ set `TRITON_PYTHON_EXECUTABLE` to a logging stub in this off-only build and veri
 it was never invoked. Do not use that stub in enabled builds.
 
 <a id="enabled-cuda-and-hip"></a>
-Enabled CUDA and HIP
+Enabled CUDA and HIP {#triton_enabled_cuda_and_hip}
 --------------------
 
 Use separate build/install directories, standard `BUILD_TESTS`,
@@ -201,7 +201,7 @@ whether both artifact and nested compiler caches were empty. The runtime cache
 layout is documented in the [compiler/cache guide][runtime-toolchain].
 
 <a id="installed-application-checks"></a>
-Installed application checks
+Installed application checks {#triton_installed_application_checks}
 ----------------------------
 
 Verify `cv2.__file__`, actual loaded OpenCV libraries and runtime resources are
@@ -217,6 +217,17 @@ Report the actual device, toolchain and source/installed-binary identity with
 results. List failures and skips separately. CPU controls, build success and
 hardware execution cover different boundaries; compare each result with the
 operation and backend it exercised.
+
+<!-- Doxygen reads the first definition. GitHub skips definitions inside this comment.
+[cpu-only-source-checks]: @ref triton_cpu_only_source_checks
+[module-off]: @ref triton_module_off
+[enabled-cuda-and-hip]: @ref triton_enabled_cuda_and_hip
+[installed-application-checks]: @ref triton_installed_application_checks
+-->
+[cpu-only-source-checks]: #cpu-only-source-checks
+[module-off]: #module-off
+[enabled-cuda-and-hip]: #enabled-cuda-and-hip
+[installed-application-checks]: #installed-application-checks
 
 <!-- Link targets: GitHub source paths; Doxygen page labels in the hidden block. -->
 <!--

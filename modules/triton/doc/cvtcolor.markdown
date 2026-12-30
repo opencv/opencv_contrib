@@ -226,6 +226,10 @@ also accepted; aliases do not add conversions. Depth support is specific to each
 | `COLOR_Luv2LBGR` | 3 → 3 | 8U |
 | `COLOR_Luv2LRGB` | 3 → 3 | 8U |
 
+<!-- Doxygen reads the first definition. GitHub skips definitions inside this comment.
+[resource-cleanup]: @ref triton_cleanup
+-->
+
 <!-- Link targets: GitHub source paths; Doxygen page labels in the hidden block. -->
 <!--
 @cond
@@ -236,7 +240,6 @@ also accepted; aliases do not add conversions. Depth support is specific to each
 <!--
 @endcond
 [performance-tests]: @ref triton_performance_tests
-[resource-cleanup]: @ref cleanup
 [graph-release]: @ref triton_graph_release
 @cond
 -->
