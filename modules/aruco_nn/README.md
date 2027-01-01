@@ -64,13 +64,51 @@ Reuse a detector across frames. Use a separate instance for each concurrent
 worker. Input can be 8-bit gray, BGR or BGRA. The first corner is the marker's
 canonical top-left after decoding its rotation. Use `detectMarkersMultiDict`
 to search all dictionaries and obtain dictionary indices. The other detection
-methods search only the first dictionary.
+methods search only the first dictionary. The detector copies each codebook.
+Editing the input or the result of `getDictionaries()` cannot change an
+active detector. Apply updates explicitly with `setDictionaries()`.
 
 The neural path samples a one-cell border and binary grids of sizes 4 through
-7. It ranks grid sizes with the network and searches the top three sizes
-among those four, then compares sampled cells against rotated codewords.
-An exact bit match is required for 4x4 and 5x5 by default. The confidence
-values from the two paths have different meanings. A neural hit reports one
+7. The decoder ranks these four grid sizes and compares sampled cells against
+rotated codewords. It searches the top three sizes at the normal Hamming
+threshold. Low contrast can put a valid large grid in last place. If that
+grid is 6x6 or 7x7, the decoder also checks it at half the threshold (up to
+two or three bit errors respectively at the default setting).
+The best normalized Hamming distance must be unique across dictionaries, IDs
+and rotations. The dictionary's `maxCorrectionBits` is an upper bound, even if
+`decodeHammingGate` permits more corrections. The 4x4 and 5x5 grids require
+exact bits by default. The adaptive threshold keeps the darkest part of each
+patch black, including flat areas where a local mean minus a constant would
+turn black cells white. A 4x4 match also needs a consistent black border and
+agreement inside the data cells in the same threshold image that produced
+the match. Each cell gets nine samples. A stable cell agrees with the
+decoded bit at seven or more samples. The primary path needs 13 of the
+16 cells to be stable if every edge in the input image is at least
+48 pixels long, and 11 otherwise. Both cases require at least 120 of
+144 samples to agree. This reduces accidental matches on textures.
+
+When a dark line next to a marker shifts one edge outwards, the cell
+centers can still give the exact code while the interior samples fail.
+In this case the primary path can retry the same code with one edge
+moved inwards by half a cell. It adjusts the corners only if one edge
+uniquely restores all 16 stable cells, exact centers and a complete dark
+border. This check reuses the threshold image and runs no additional
+network inference.
+
+For binary grids of size 4 through 7, both paths suppress an ID when
+the same dictionary contains its exact pattern at another ID or rotation.
+This includes rotationally symmetric patterns such as ID 1023 in
+`DICT_ARUCO_ORIGINAL`. Other IDs in that dictionary remain usable.
+Prefer a single dictionary when several share the same printed codes.
+
+Only the classic path interprets cell-ratio dictionaries and grids outside
+4x4 through 7x7. Keep `classicRefine` enabled for these dictionaries. When
+disabled, a nonempty detection call that searches such a dictionary raises
+an error. Mixed dictionaries keep their original indices.
+
+Conflicting IDs or dictionary indices with polygon IoU of at least 0.5 are
+compared against their rectified image patches. Equal evidence rejects both.
+The confidence values from the two paths have different meanings. A neural hit reports one
 minus normalized Hamming distance. A classic hit reports the proposal score.
 
 - Set `classicRefine=false` to use only the neural path.

@@ -66,29 +66,27 @@ static Quad orderQuad(const Quad& in)
     return out;
 }
 
-static Mat warpMarker(const Mat& gray, const Quad& ordered)
-{
-    const Point2f dst[] = {{0, 0}, {63, 0}, {63, 63}, {0, 63}};
-    Mat warp;
-    warpPerspective(gray, warp, getPerspectiveTransform(ordered.data(), dst),
-                    Size(64, 64), INTER_LINEAR, BORDER_REPLICATE);
-    return warp;
-}
-
 struct NeuralDecoder::Impl
 {
     dnn::Net net;
     std::map<int, std::vector<Code>> codes;
     std::vector<int> correctionLimits;
+    std::vector<std::vector<uchar>> ambiguousCodes;
 
     Impl(const dnn::Net& model, const std::vector<Dictionary>& dicts)
-        : net(model)
+        : net(model), ambiguousCodes(dicts.size())
     {
         for (size_t di = 0; di < dicts.size(); ++di) {
             const Dictionary& d = dicts[di];
             correctionLimits.push_back(d.maxCorrectionBits);
             const int size = d.markerSize;
-            if (size < 4 || size > 7) continue;
+            if (!supportsNeuralDictionary(d)) continue;
+            // A classic ROI can report just the first matching row. Flag
+            // aliases within this dictionary, including rotational symmetry,
+            // while building the codebook. Other IDs remain usable.
+            auto& flags = ambiguousCodes[di];
+            flags.resize(d.bytesList.rows, 0);
+            std::map<Bits, int> seen;
             auto& book = codes[size];
             book.reserve(book.size() + size_t(d.bytesList.rows) * 4);
             for (int id = 0; id < d.bytesList.rows; ++id) {
@@ -99,11 +97,95 @@ struct NeuralDecoder::Impl
                         for (int c = 0; c < size; ++c)
                             if (marker.at<float>(r, c) > 0.5f)
                                 bits[r] |= uchar(1 << c);
+                    const auto entry = seen.emplace(bits, id);
+                    if (!entry.second)
+                        flags[entry.first->second] = flags[id] = 1;
                     book.push_back({id, int(di), k, bits});
                     if (k != 3) rotate(marker, marker, ROTATE_90_CLOCKWISE);
                 }
             }
         }
+    }
+
+    // Pool the two threshold images per codeword, not per grid. A tie between
+    // different dictionaries, IDs or orientations has no unique solution.
+    bool match(const Mat& gray64, const Quad& ordered, const std::array<int, 4>& order,
+               const ArucoNNParams& params, bool multiDict, bool supplemental,
+               NeuralHit& hit) const
+    {
+        Mat otsu, adaptive;
+        prepareBitImages(gray64, params, otsu, adaptive);
+        const Code* best = nullptr;
+        int distance = 0, size = 0, trimEdge = -1;
+        bool tied = false;
+        for (int k = 0; k < 4; ++k) {
+            const int s = SIZES[order[k]];
+            // MD64 can rank even a clean, low-contrast 7x7 marker last.
+            // At that rank only search longer codes with half the usual gate.
+            const bool fallback = !supplemental && k == 3;
+            if (fallback && s < 6) continue;
+            const auto it = codes.find(s);
+            if (it == codes.end()) continue;
+            const Bits first = sampleBits(otsu, s);
+            const Bits second = adaptive.empty() ? Bits() : sampleBits(adaptive, s);
+            const Code* candidate = nullptr;
+            int nearest = 0;
+            bool ambiguous = false;
+            for (const Code& code : it->second) {
+                if (!multiDict && code.dict != 0) break;
+                int d = Hamming()(first.data(), code.bits.data(), s);
+                if (!adaptive.empty() && d > 0)
+                    d = std::min(d, Hamming()(second.data(), code.bits.data(), s));
+                if (!candidate || d < nearest) {
+                    candidate = &code;
+                    nearest = d;
+                    ambiguous = false;
+                } else if (d == nearest) {
+                    ambiguous = true;
+                    if (d == 0) break;
+                }
+            }
+            if (!candidate) continue;
+            if (fallback && float(nearest) / float(s * s) > 0.5f * params.decodeHammingGate)
+                continue;
+            // A spurious exact match on a 4x4 grid can mask the correct larger
+            // grid. Check its structure before comparing sizes. Never break a
+            // tie between codewords by their order in the dictionary.
+            if (!supplemental && s == 4 && !ambiguous && (nearest == 0 || !params.exactBitsForSmall) &&
+                !verifyGrid4x4(otsu, adaptive, candidate->bits.data(), nearest, ordered, false,
+                               params.decodeBorderMin, &trimEdge))
+                continue;
+
+            const int diff = nearest * size * size - distance * s * s;
+            if (!best || diff < 0) {
+                best = candidate;
+                distance = nearest;
+                size = s;
+                tied = ambiguous;
+            } else if (diff == 0) {
+                tied = true;
+            }
+        }
+        if (!best || tied || distance > correctionLimits[best->dict]) return false;
+        const float score = float(distance) / float(size * size);
+        const float border = supplemental ? std::max(0.8f, params.decodeBorderMin) : params.decodeBorderMin;
+        if (!(score <= params.decodeHammingGate) ||
+            (params.exactBitsForSmall && size <= 5 && distance > 0) ||
+            (size != 4 && !passesBorder(otsu, adaptive, size, border)))
+            return false;
+        if (supplemental && size == 4 &&
+            !verifyGrid4x4(otsu, adaptive, best->bits.data(), distance, ordered, true, border))
+            return false;
+
+        hit.id = best->id;
+        hit.dictIndex = best->dict;
+        hit.rot = best->rot;
+        hit.score = score;
+        hit.confidence = 1.f - score;
+        for (int k = 0; k < 4; ++k) hit.quad[k] = ordered[(k + hit.rot) % 4];
+        if (size == 4 && trimEdge >= 0)
+            trimGridEdge(hit.quad, (trimEdge + 4 - hit.rot) % 4);
+        return true;
     }
 };
 
@@ -111,6 +193,12 @@ NeuralDecoder::NeuralDecoder(const dnn::Net& decoderNet,
                              const std::vector<Dictionary>& dictionaries)
     : impl_(makePtr<Impl>(decoderNet, dictionaries))
 {
+}
+
+bool NeuralDecoder::isAmbiguous(int dictIndex, int id) const
+{
+    const auto& flags = impl_->ambiguousCodes[dictIndex];
+    return !flags.empty() && flags[id] != 0;
 }
 
 bool NeuralDecoder::decode(const Mat& gray, const Quad& quad,
@@ -136,113 +224,21 @@ bool NeuralDecoder::decode(const Mat& gray, const Quad& quad,
         psum += prob[k];
     }
     for (int k = 0; k < 4; ++k) prob[k] /= psum;
-    std::vector<int> order = {0, 1, 2, 3};
+    std::array<int, 4> order = {0, 1, 2, 3};
     std::sort(order.begin(), order.end(),
               [&](int a, int b) { return prob[a] > prob[b]; });
 
-    int bestD[4];
-    for (int k = 0; k < 4; ++k) bestD[k] = 1 << 20;
-    Code bestCode[4] = {};
-    auto tryArm = [&](const Mat& bw) {
-        for (int k = 0; k < 3; ++k) {
-            const int si = order[k];
-            const int s = SIZES[si];
-            const auto it = impl_->codes.find(s);
-            if (bestD[si] == 0 || it == impl_->codes.end()) continue;
-            const auto bits = sampleBits(bw, s);
-            for (const auto& code : it->second) {
-                // Codewords are appended in dictionary order.
-                if (!multiDict && code.dict != 0) break;
-                const int d = Hamming()(bits.data(), code.bits.data(), s);
-                if (d < bestD[si]) { bestD[si] = d; bestCode[si] = code; }
-                if (d == 0) break;
-            }
-        }
-    };
-    Mat otsu, adaptive;
-    prepareBitImages(g64, params, otsu, adaptive);
-    tryArm(otsu);
-    if (!adaptive.empty()) tryArm(adaptive);
-
-    float bestScore = 1e9f;
-    int chosenD = 0, chosenSize = 0;
-    for (int k = 0; k < 3; ++k) {
-        const int si = order[k];
-        if (bestD[si] >= (1 << 20)) continue;
-        const int s = SIZES[si];
-        const float d = float(bestD[si]);
-        const float score = d / float(s * s);
-        if (score < bestScore) {
-            bestScore = score;
-            chosenD = bestD[si];
-            chosenSize = s;
-            hit.id = bestCode[si].id;
-            hit.dictIndex = bestCode[si].dict;
-            hit.rot = bestCode[si].rot;
-        }
-    }
-    if (chosenSize == 0) return false;
-
-    if (!passesBorder(otsu, adaptive, chosenSize, params.decodeBorderMin)) return false;
-    const bool exactViolated = params.exactBitsForSmall && chosenSize <= 5 &&
-                               chosenD > 0;
-    hit.score = bestScore;
-    hit.confidence = std::max(0.f, 1.f - bestScore);
-    for (int k = 0; k < 4; ++k) hit.quad[k] = qo[(k + hit.rot) % 4];
-    return bestScore <= params.decodeHammingGate && !exactViolated;
+    return impl_->match(g64, qo, order, params, multiDict, false, hit);
 }
 
-// Supplemental boxes are very small. Check every configured grid and
-// require a unique dictionary, ID and rotation, even across different sizes.
-// Both threshold images vote for the same codeword at most once.
+// Tiny proposals use every configured grid without another MD64 inference.
 bool NeuralDecoder::decodeSmall(const Mat& gray, const Quad& quad, const ArucoNNParams& params,
                                 bool multiDict, NeuralHit& hit) const
 {
+    hit = NeuralHit();
     const Quad ordered = orderQuad(quad);
-    Mat otsu, adaptive;
-    prepareBitImages(warpMarker(gray, ordered), params, otsu, adaptive);
-
-    const Code* best = nullptr;
-    int distance = 0, size = 0;
-    bool tied = false;
-    for (const auto& book : impl_->codes) {
-        const int s = book.first;
-        const Bits first = sampleBits(otsu, s);
-        const Bits second = adaptive.empty() ? Bits() : sampleBits(adaptive, s);
-        for (const Code& code : book.second) {
-            if (!multiDict && code.dict != 0) break;
-            int d = Hamming()(first.data(), code.bits.data(), s);
-            if (!adaptive.empty() && d > 0)
-                d = std::min(d, Hamming()(second.data(), code.bits.data(), s));
-
-            // Compare d / s^2 with the best normalized distance without rounding.
-            const int diff = d * size * size - distance * s * s;
-            if (!best || diff < 0) {
-                best = &code;
-                distance = d;
-                size = s;
-                tied = false;
-            } else if (diff == 0) {
-                tied = true;
-            }
-        }
-    }
-    if (!best || tied || distance > impl_->correctionLimits[best->dict]) return false;
-    const float score = float(distance) / float(size * size);
-    if (!(score <= params.decodeHammingGate) ||
-        (params.exactBitsForSmall && size <= 5 && distance > 0) ||
-        !passesBorder(otsu, adaptive, size, std::max(0.8f, params.decodeBorderMin)))
-        return false;
-    if (size == 4 && !verifyGrid4x4(otsu, adaptive, best->bits.data()))
-        return false;
-
-    hit.id = best->id;
-    hit.dictIndex = best->dict;
-    hit.rot = best->rot;
-    hit.score = score;
-    hit.confidence = 1.f - score;
-    for (int k = 0; k < 4; ++k) hit.quad[k] = ordered[(k + hit.rot) % 4];
-    return true;
+    const std::array<int, 4> order = {0, 1, 2, 3};
+    return impl_->match(warpMarker(gray, ordered), ordered, order, params, multiDict, true, hit);
 }
 
 float iouQuad(const Quad& a, const Quad& b)

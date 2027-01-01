@@ -3,7 +3,7 @@
 // of this distribution and at http://opencv.org/license.html.
 
 #include "precomp.hpp"
-#include "stages.hpp"
+#include "resolve.hpp"
 
 #include <cmath>
 #include <map>
@@ -65,6 +65,15 @@ static void copyVector2Output(std::vector<std::vector<Point2f>>& vec,
     }
 }
 
+// Dictionary copies share bytesList by default. Keep the classic detector
+// and the precomputed neural codebook on the same snapshot.
+static std::vector<Dictionary> copyDictionaries(std::vector<Dictionary> dictionaries)
+{
+    for (Dictionary& d : dictionaries)
+        d.bytesList = d.bytesList.clone();
+    return dictionaries;
+}
+
 class ArucoDetectorYNImpl CV_FINAL : public ArucoDetectorYN
 {
 public:
@@ -106,15 +115,16 @@ public:
 
     std::vector<Dictionary> getDictionaries() const CV_OVERRIDE
     {
-        return dictionaries_;
+        return copyDictionaries(dictionaries_);
     }
 
     void setDictionaries(const std::vector<Dictionary>& dictionaries) CV_OVERRIDE
     {
         CV_Assert(!dictionaries.empty());
         // Build the new codebook before replacing the working configuration.
-        Ptr<detail::NeuralDecoder> decoder = makePtr<detail::NeuralDecoder>(decoderNet_, dictionaries);
-        dictionaries_ = dictionaries;
+        std::vector<Dictionary> snapshot = copyDictionaries(dictionaries);
+        Ptr<detail::NeuralDecoder> decoder = makePtr<detail::NeuralDecoder>(decoderNet_, snapshot);
+        dictionaries_.swap(snapshot);
         decoder_ = decoder;
         rebuildClassicDetectors();
     }
@@ -165,6 +175,11 @@ private:
         CV_Assert(image.depth() == CV_8U);
         CV_Assert(image.channels() == 1 || image.channels() == 3 ||
                   image.channels() == 4);
+        const size_t active = multiDict ? dictionaries_.size() : 1;
+        const size_t supported = std::count_if(dictionaries_.begin(), dictionaries_.begin() + active,
+                                               detail::supportsNeuralDictionary);
+        if (!params_.classicRefine && supported != active)
+            CV_Error(Error::StsBadArg, "Non-binary dictionaries and grids outside 4x4 to 7x7 require classicRefine");
         Mat bgr;
         if (image.channels() == 1) cvtColor(image, bgr, COLOR_GRAY2BGR);
         else if (image.channels() == 4) cvtColor(image, bgr, COLOR_BGRA2BGR);
@@ -179,11 +194,12 @@ private:
         if (params_.classicRefine)
             detail::classicRefine(gray, boxes,
                                   multiDict ? *classicMulti_ : *classicSingle_,
-                                  params_, decoded, resolved, classicHits);
+                                  *decoder_, params_, decoded, resolved, classicHits);
 
         std::vector<detail::Quad> quads;
         std::vector<int> boxIndices;
-        detail::cornerQuads(bgr, boxes, resolved, cornerNet_, params_, quads, boxIndices);
+        if (supported)
+            detail::cornerQuads(bgr, boxes, resolved, cornerNet_, params_, quads, boxIndices);
 
         for (size_t i = 0; i < quads.size(); ++i) {
             detail::NeuralHit h;
@@ -224,7 +240,9 @@ private:
         for (const auto& h : hits)
             if (!isDup(h)) kept.push_back(h);
 
-        if (params_.recoverSmallMarkers &&
+        detail::resolveConflicts(gray, dictionaries_, params_, kept);
+
+        if (params_.recoverSmallMarkers && supported &&
             (params_.smallMaxArea <= 0 || bgr.total() > size_t(params_.smallMaxArea))) {
             if (gray.empty()) cvtColor(bgr, gray, COLOR_BGR2GRAY);
             detail::recoverSmallMarkers(bgr, gray, detNet_, cornerNet_,

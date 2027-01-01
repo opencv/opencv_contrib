@@ -63,6 +63,66 @@ class ArucoNNTests(NewOpenCVTests):
         self.assertEqual(detector.getDictionaries()[0].markerSize, 4)
         self.assertEqual(detector.detectMarkers(image)[1].ravel().tolist(), [7])
 
+    def test_dictionary_snapshot(self):
+        book = cv.aruco.getPredefinedDictionary(cv.aruco.DICT_4X4_50)
+        row = book.bytesList[7:8].copy()
+        custom = cv.aruco.Dictionary(row, 4, 0)
+        detector = cv.aruco_nn.ArucoDetectorYN.create(*self.model_paths(), custom)
+        image = np.full((400, 600), 255, np.uint8)
+
+        def ids(i):
+            image[68:260, 96:288] = cv.aruco.generateImageMarker(book, i, 192)
+            result = detector.detectMarkers(image)[1]
+            return [] if result is None else result.ravel().tolist()
+
+        row[:] = book.bytesList[8:9]
+        detector.getDictionaries()[0].bytesList[:] = book.bytesList[9:10]
+        self.assertEqual(ids(7), [0])
+        self.assertEqual(ids(8), [])
+        self.assertEqual(ids(9), [])
+        detector.setDictionaries([cv.aruco.Dictionary(row, 4, 0)])
+        self.assertEqual(ids(7), [])
+        self.assertEqual(ids(8), [0])
+
+    def test_ratio_dictionary_indices(self):
+        d4 = cv.aruco.getPredefinedDictionary(cv.aruco.DICT_4X4_50)
+        image = np.full((400, 600), 255, np.uint8)
+        image[68:260, 96:288] = cv.aruco.generateImageMarker(d4, 7, 192)
+        bits = d4.getMarkerBits(7).astype(np.uint8)
+        rows = [cv.aruco.Dictionary.getRatioListFromCellRatios(r)
+                for r in (50 + 50 * bits, 100 * bits)]
+        ratio = cv.aruco.Dictionary(np.vstack(rows), 4, 0, cv.aruco.DICT_ENCODING_CELL_RATIO)
+        detector = cv.aruco_nn.ArucoDetectorYN.create(*self.model_paths(), ratio)
+        self.assertEqual(detector.detectMarkers(image)[1].ravel().tolist(), [1])
+        only_half = cv.aruco.Dictionary(rows[0], 4, 0, cv.aruco.DICT_ENCODING_CELL_RATIO)
+        detector.setDictionaries([only_half, d4])
+        self.assertEqual(len(detector.detectMarkers(image)[0]), 0)
+        corners, ids, _, indices = detector.detectMarkersMultiDict(image)
+        self.assertEqual(len(corners), 1)
+        self.assertEqual(ids.ravel().tolist(), [7])
+        self.assertEqual(indices.ravel().tolist(), [1])
+        params = detector.getParams()
+        params.classicRefine = False
+        detector.setParams(params)
+        with self.assertRaises(cv.error):
+            detector.detectMarkersMultiDict(image)
+        detector.setDictionaries([d4])
+        self.assertEqual(detector.detectMarkers(image)[1].ravel().tolist(), [7])
+
+    def test_custom_binary_correction_limit(self):
+        base = cv.aruco.getPredefinedDictionary(cv.aruco.DICT_6X6_1000)
+        tag = cv.aruco.generateImageMarker(base, 7, 8)
+        tag[1, 1] ^= 255
+        image = np.full((400, 600), 255, np.uint8)
+        image[68:260, 96:288] = tag.repeat(24, 0).repeat(24, 1)
+        p = cv.aruco_nn.ArucoNNParams()
+        p.classicRefine = False
+        words = base.bytesList[7:8].copy()
+        detector = cv.aruco_nn.ArucoDetectorYN.create(*self.model_paths(), cv.aruco.Dictionary(words, 6, 0), p)
+        self.assertEqual(len(detector.detectMarkers(image)[0]), 0)
+        detector.setDictionaries([cv.aruco.Dictionary(words, 6, 1)])
+        self.assertEqual(detector.detectMarkers(image)[1].ravel().tolist(), [0])
+
 
 if __name__ == '__main__':
     NewOpenCVTests.bootstrap()

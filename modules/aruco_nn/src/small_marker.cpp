@@ -190,7 +190,7 @@ void recoverSmallMarkers(const Mat& bgr, const Mat& gray, dnn::Net& detector, dn
 
     if (params.classicRefine) {
         std::vector<NeuralHit> classicHits;
-        classicRefine(gray, boxes, classic, params, decoded, resolved, classicHits);
+        classicRefine(gray, boxes, classic, decoder, params, decoded, resolved, classicHits);
         std::fill(decoded.begin(), decoded.end(), uchar(0));
         for (const NeuralHit& h : classicHits)
             append(h.quad, h.proposal, &h);

@@ -38,9 +38,9 @@ struct CV_EXPORTS_W_SIMPLE ArucoNNParams
     CV_PROP_RW std::vector<float> tileLevelThresholds; //!< per-stride tile gates (default {0.05, 0.1, 0.1})
     CV_PROP_RW float tileOverlap;             //!< tile overlap ratio (default 0.2)
     CV_PROP_RW int cornerFastMinBoxes;        //!< use peak corners when the frame has at least this many boxes (default 1)
-    CV_PROP_RW float decodeHammingGate;       //!< normalized Hamming gate of the neural decoder (default 0.15)
+    CV_PROP_RW float decodeHammingGate;       //!< normalized Hamming gate, also limited by maxCorrectionBits (default 0.15)
     CV_PROP_RW int decodeCrop;                //!< single-arm bit sampling size (default 32), ignored in dual mode
-    CV_PROP_RW float decodeBorderMin;         //!< minimum dark border ratio, 0 disables (default 0)
+    CV_PROP_RW float decodeBorderMin;         //!< additional dark border ratio gate, 0 disables this gate (default 0)
     CV_PROP_RW bool decodeDual;               //!< sample 64x64 Otsu and 32x32 adaptive bits (default true)
     CV_PROP_RW bool exactBitsForSmall;        //!< sizes 4 and 5 require exact bits (default true)
     CV_PROP_RW bool classicRefine;            //!< merge classic ROI detections and corners (default true)
@@ -68,11 +68,28 @@ The detector localizes markers with a small single-class YuNet model, refines th
 four corners with a 64x64 heatmap regressor and decodes ids with a closed-set
 neural decoder restricted to the caller-declared dictionaries. An optional classic
 `cv::aruco::ArucoDetector` pass over the same proposal ROIs (classicRefine, default
-on) supplies exact classic corners and a second decoding opinion; where it
-succeeds, the returned corners are classic-accurate, otherwise the neural corners
-are used. The classic `cv::aruco` module and its defaults are untouched.
+on) supplies classic corners and a second decoding opinion. Overlapping detections
+of the same dictionary and ID prefer the classic corners. Conflicting IDs or
+dictionary indices at polygon IoU >= 0.5 are checked against the image. An
+unresolved tie discards both detections.
 
-@note The class does not change the global thread count of the process; frame-level
+The neural path uses binary dictionaries with payload sizes 4 through 7 and
+a one-cell black border. Other dictionaries require classicRefine. A nonempty
+detection call with classicRefine disabled raises an error if any dictionary
+searched by that call is unsupported. The supplied indices are preserved.
+
+For 4x4 through 7x7 binary dictionaries, both paths reject IDs with an
+identical pattern at another ID or rotation in the same dictionary.
+A neural match must be unique across dictionaries, IDs and rotations at the
+best normalized Hamming distance and within the dictionary's correction limit.
+The primary decoder applies decodeHammingGate to the top three predicted grid
+sizes. It also considers a last-ranked 6x6 or 7x7 grid at half that threshold.
+A 4x4 candidate also needs consistent border and payload samples. The primary
+path requires more stable cells when all four edges span at least 48 pixels.
+For an exact 4x4 code with weak cell support it can move a single edge inwards
+by half a cell if only that edge restores a consistent grid and dark border.
+
+@note The class does not change the global thread count of the process. Frame-level
 parallelism is left to the caller, and `cv::dnn` uses the current OpenCV thread
 count.
  */
@@ -130,9 +147,10 @@ public:
                                                     OutputArray markersConfidence,
                                                     OutputArrayOfArrays rejectedImgPoints = noArray()) = 0;
 
+    /** @brief Returns independent copies. Use setDictionaries() to apply changes. */
     CV_WRAP virtual std::vector<cv::aruco::Dictionary> getDictionaries() const = 0;
 
-    /** @brief Replaces the dictionary whitelist and rebuilds the codebook. Empty input throws. */
+    /** @brief Copies the dictionaries and rebuilds the codebook. Empty input throws. */
     CV_WRAP virtual void setDictionaries(const std::vector<cv::aruco::Dictionary>& dictionaries) = 0;
 
     CV_WRAP virtual const cv::aruco::DetectorParameters& getDetectorParameters() const = 0;

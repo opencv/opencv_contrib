@@ -4,7 +4,7 @@
 
 #include "test_precomp.hpp"
 #include "../src/stages.hpp"
-#include "../src/decode_utils.hpp"
+#include "../src/resolve.hpp"
 
 namespace opencv_test { namespace {
 
@@ -40,6 +40,23 @@ TEST(ArucoDetectorYN, bit_images_preserve_warp)
     EXPECT_EQ(0, countNonZero(adaptive != other));
 }
 
+TEST(ArucoDetectorYN, adaptive_threshold_preserves_dark_cells)
+{
+    // The two white cells alone do not encode a DICT_4X4_1000 marker.
+    // An adaptive threshold below the black level can manufacture ID 270.
+    ArucoNNParams params;
+    for (int contrast : {2, 210}) {
+        Mat grid(6, 6, CV_8U, Scalar(30)), warp, otsu, adaptive;
+        grid.at<uchar>(1, 2) = grid.at<uchar>(1, 4) = uchar(30 + contrast);
+        resize(grid, warp, Size(64, 64), 0, 0, INTER_NEAREST);
+        pipeline::prepareBitImages(warp, params, otsu, adaptive);
+        for (int r = 0; r < 6; ++r)
+            for (int c = 0; c < 6; ++c)
+                EXPECT_EQ(grid.at<uchar>(r, c) > 30,
+                          adaptive.at<uchar>((2 * r + 1) * 32 / 12, (2 * c + 1) * 32 / 12) != 0);
+    }
+}
+
 TEST(ArucoDetectorYN, single_arm_border_gate)
 {
     ArucoNNParams params;
@@ -58,15 +75,90 @@ TEST(ArucoDetectorYN, single_arm_border_gate)
 
 TEST(ArucoDetectorYN, small_marker_grid_requires_border_and_payload)
 {
+    const pipeline::Quad quad = {{{0, 0}, {47, 0}, {47, 47}, {0, 47}}};
     Mat grid(48, 48, CV_8U, Scalar(0));
     grid(Rect(8, 8, 32, 8)).setTo(255);
     const uchar bits[] = {15, 0, 0, 0};
-    EXPECT_TRUE(pipeline::verifyGrid4x4(grid, Mat(), bits));
+    EXPECT_TRUE(pipeline::verifyGrid4x4(grid, Mat(), bits, 0, quad, true));
     Mat broken = grid.clone();
     broken(Rect(8, 0, 24, 8)).setTo(255);
-    EXPECT_FALSE(pipeline::verifyGrid4x4(broken, Mat(), bits));
+    EXPECT_FALSE(pipeline::verifyGrid4x4(broken, Mat(), bits, 0, quad, true));
     grid(Rect(8, 8, 32, 8)).setTo(0);
-    EXPECT_FALSE(pipeline::verifyGrid4x4(grid, Mat(), bits));
+    EXPECT_FALSE(pipeline::verifyGrid4x4(grid, Mat(), bits, 0, quad, true));
+    EXPECT_FALSE(pipeline::verifyGrid4x4(broken, grid, bits, 0, quad, true));
+    grid(Rect(8, 8, 24, 8)).setTo(255);
+    // The border is intact but the centers differ by one bit.
+    EXPECT_FALSE(pipeline::verifyGrid4x4(broken, grid, bits, 0, quad, true));
+    EXPECT_TRUE(pipeline::verifyGrid4x4(broken, grid, bits, 1, quad, true));
+}
+
+TEST(ArucoDetectorYN, grid_support_uses_shortest_image_edge)
+{
+    const pipeline::Quad large = {{{0, 0}, {48, 0}, {48, 64}, {0, 64}}};
+    const pipeline::Quad tilted = {{{0, 0}, {48, 0}, {47, 64}, {0, 64}}};
+    const pipeline::Quad rotated = {{{40, 0}, {80, 40}, {40, 80}, {0, 40}}};
+    // Four cells have 6/9 supporting samples. All centers are still correct.
+    Mat grid(48, 48, CV_8U, Scalar(0));
+    const uchar bits[] = {15, 0, 0, 0};
+    grid(Rect(8, 8, 32, 8)).setTo(255);
+    grid.row(10).setTo(0);
+    EXPECT_TRUE(pipeline::verifyGrid4x4(grid, Mat(), bits, 0, tilted, false));
+    EXPECT_FALSE(pipeline::verifyGrid4x4(grid, Mat(), bits, 0, large, false));
+    EXPECT_FALSE(pipeline::verifyGrid4x4(grid, Mat(), bits, 0, rotated, false));
+    EXPECT_FALSE(pipeline::verifyGrid4x4(grid, Mat(), bits, 0, tilted, true));
+    // Restoring one stable cell suffices at eight pixels per cell.
+    grid(Rect(8, 10, 8, 1)).setTo(255);
+    EXPECT_TRUE(pipeline::verifyGrid4x4(grid, Mat(), bits, 0, large, false));
+}
+
+TEST(ArucoDetectorYN, grid_recheck_requires_one_consistent_edge)
+{
+    const pipeline::Quad quad = {{{0, 0}, {72, 0}, {72, 72}, {0, 72}}};
+    const uchar bits[] = {15, 0, 15, 0};
+    // The true height is 66 pixels. The extra six pixels are on opposite
+    // sides in the two views. The unadjusted centers give the same code.
+    Mat lower(72, 72, CV_8U, Scalar(0)), upper = lower.clone(), normal = lower.clone();
+    for (int row : {1, 3}) {
+        lower(Rect(12, row * 11, 48, 11)).setTo(255);
+        upper(Rect(12, 6 + row * 11, 48, 11)).setTo(255);
+        normal(Rect(12, row * 12, 48, 12)).setTo(255);
+    }
+    int edge = -1;
+    ASSERT_TRUE(pipeline::verifyGrid4x4(lower, Mat(), bits, 0, quad, false, 1.f, &edge));
+    EXPECT_EQ(2, edge);
+    pipeline::Quad corrected = quad;
+    pipeline::trimGridEdge(corrected, edge);
+    EXPECT_EQ(Point2f(0, 0), corrected[0]);
+    EXPECT_EQ(Point2f(72, 0), corrected[1]);
+    EXPECT_EQ(Point2f(72, 66), corrected[2]);
+    EXPECT_EQ(Point2f(0, 66), corrected[3]);
+    EXPECT_FALSE(pipeline::verifyGrid4x4(lower, upper, bits, 0, quad, false, 0.f, &edge));
+    EXPECT_EQ(-1, edge);
+    EXPECT_TRUE(pipeline::verifyGrid4x4(lower, normal, bits, 0, quad, false, 0.f, &edge));
+    EXPECT_EQ(-1, edge);
+    Mat side;
+    cv::transpose(lower, side);
+    const uchar vertical[] = {5, 5, 5, 5};
+    ASSERT_TRUE(pipeline::verifyGrid4x4(side, side, vertical, 0, quad, false, 0.f, &edge));
+    EXPECT_EQ(1, edge);
+}
+
+TEST(ArucoDetectorYN, grid_recheck_preserves_id_and_border)
+{
+    const pipeline::Quad quad = {{{0, 0}, {72, 0}, {72, 72}, {0, 72}}};
+    const uchar bits[] = {15, 0, 15, 0};
+    Mat grid(72, 72, CV_8U, Scalar(0));
+    for (int row : {1, 3}) grid(Rect(12, row * 11, 48, 11)).setTo(255);
+    int edge = -1;
+    EXPECT_FALSE(pipeline::verifyGrid4x4(grid, Mat(), bits, 0, quad, true, 0.f, &edge));
+    // A single bright border cell is disallowed on the adjusted grid.
+    grid(Rect(12, 0, 12, 11)).setTo(255);
+    EXPECT_FALSE(pipeline::verifyGrid4x4(grid, Mat(), bits, 0, quad, false, 0.f, &edge));
+    grid(Rect(12, 0, 12, 11)).setTo(0);
+    grid.at<uchar>(18, 18) = 0;
+    EXPECT_FALSE(pipeline::verifyGrid4x4(grid, Mat(), bits, 0, quad, false, 0.f, &edge));
+    EXPECT_FALSE(pipeline::verifyGrid4x4(grid, Mat(), bits, 1, quad, false, 0.f, &edge));
+    EXPECT_EQ(-1, edge);
 }
 
 TEST(ArucoDetectorYN, corner_roi_includes_last_pixel)
@@ -520,6 +612,27 @@ TEST(ArucoDetectorYN, neural_only_detects)
     expectCorner(corners[0][0], Point2f(100, 100), 10.f);
 }
 
+TEST(ArucoDetectorYN, low_contrast_7x7)
+{
+    // MD64 ranks 7x7 last for this low-contrast marker.
+    ArucoNNParams params;
+    params.classicRefine = false;
+    const Dictionary dict = getPredefinedDictionary(DICT_7X7_50);
+    Ptr<ArucoDetectorYN> det = makeDetector({dict}, params);
+    Mat image(400, 600, CV_8UC3, Scalar::all(155));
+    pasteMarker(image, dict, 7, Point(100, 100), 72);
+    Mat marker = image(Rect(100, 100, 72, 72));
+    marker.convertTo(marker, -1, 20.0 / 255.0, 115);
+
+    std::vector<std::vector<Point2f>> corners;
+    std::vector<int> ids;
+    det->detectMarkers(image, corners, ids);
+    ASSERT_EQ(1u, ids.size());
+    EXPECT_EQ(7, ids[0]);
+    expectCorner(corners[0][0], Point2f(100, 100), 5.f);
+    expectCorner(corners[0][2], Point2f(171, 171), 5.f);
+}
+
 TEST(ArucoDetectorYN, neural_rotation_and_corner_order)
 {
     ArucoNNParams params;
@@ -600,6 +713,185 @@ TEST(ArucoDetectorYN, detect_with_confidence)
     ASSERT_EQ(ids.size(), confidence.size());
     EXPECT_GE(confidence[0], 0.f);
     EXPECT_LE(confidence[0], 1.f);
+}
+
+TEST(ArucoDetectorYN, dictionary_snapshot)
+{
+    const Dictionary book = getPredefinedDictionary(DICT_4X4_50);
+    Mat row = book.bytesList.row(7).clone();
+    Dictionary custom(row, 4, 0);
+    auto detector = makeDetector({custom});
+    book.bytesList.row(8).copyTo(row);
+    std::vector<Dictionary> copy = detector->getDictionaries();
+    ASSERT_EQ(1u, copy.size());
+    EXPECT_EQ(0, cv::norm(book.bytesList.row(7), copy[0].bytesList, NORM_INF));
+    book.bytesList.row(9).copyTo(copy[0].bytesList);
+    EXPECT_EQ(0, cv::norm(book.bytesList.row(7), detector->getDictionaries()[0].bytesList, NORM_INF));
+    detector->setDictionaries({custom});
+    EXPECT_EQ(0, cv::norm(book.bytesList.row(8), detector->getDictionaries()[0].bytesList, NORM_INF));
+}
+
+TEST(ArucoDetectorYN, dictionary_limit_and_ambiguous_bits)
+{
+    const Dictionary book = getPredefinedDictionary(DICT_6X6_1000);
+    Mat image(400, 600, CV_8U, Scalar(255));
+    Mat marker;
+    generateImageMarker(book, 7, 8, marker);
+    // This observation is five bits away from IDs 7 and 628.
+    for (int k : {4, 6, 8, 11, 12})
+        marker.at<uchar>(1 + k / 6, 1 + k % 6) ^= 255;
+    resize(marker, image(Rect(96, 68, 192, 192)), Size(192, 192), 0, 0, INTER_NEAREST);
+
+    ArucoNNParams p;
+    p.classicRefine = false;
+    auto detector = makeDetector({book}, p);
+    std::vector<std::vector<Point2f>> corners;
+    std::vector<int> ids;
+    detector->detectMarkers(image, corners, ids);
+    EXPECT_TRUE(ids.empty());
+    Mat a = book.bytesList.row(7), b = book.bytesList.row(628);
+    detector->setDictionaries({Dictionary(a, 6, 4)});
+    detector->detectMarkers(image, corners, ids);
+    EXPECT_TRUE(ids.empty());
+    detector->setDictionaries({Dictionary(a, 6, 5)});
+    detector->detectMarkers(image, corners, ids);
+    ASSERT_EQ(1u, ids.size());
+    EXPECT_EQ(0, ids[0]);
+    for (int pass = 0; pass < 2; ++pass) {
+        Mat rows;
+        vconcat(a, b, rows);
+        detector->setDictionaries({Dictionary(rows, 6, 5)});
+        detector->detectMarkers(image, corners, ids);
+        EXPECT_TRUE(ids.empty());
+        std::swap(a, b);
+    }
+}
+
+TEST(ArucoDetectorYN, cross_dictionary_ambiguity)
+{
+    const Dictionary a = getPredefinedDictionary(DICT_4X4_50);
+    const Dictionary b = getPredefinedDictionary(DICT_4X4_100);
+    Mat image(400, 600, CV_8UC3, Scalar::all(255));
+    pasteMarker(image, a, 7, Point(100, 100), 144);
+    ArucoNNParams p;
+    p.classicRefine = false;
+    auto detector = makeDetector({a, b}, p);
+    std::vector<std::vector<Point2f>> corners;
+    std::vector<int> ids, books;
+    detector->detectMarkersMultiDict(image, corners, ids, noArray(), books);
+    EXPECT_TRUE(ids.empty());
+    EXPECT_TRUE(books.empty());
+    detector->detectMarkers(image, corners, ids);
+    ASSERT_EQ(1u, ids.size());
+    EXPECT_EQ(7, ids[0]);
+}
+
+TEST(ArucoDetectorYN, classic_does_not_restore_duplicate_rows)
+{
+    const Dictionary book = getPredefinedDictionary(DICT_4X4_50);
+    Mat rows;
+    for (int id : {7, 8, 7}) rows.push_back(book.bytesList.row(id));
+    auto detector = makeDetector({Dictionary(rows, 4, 0)});
+    Mat image(400, 600, CV_8UC3, Scalar::all(255));
+    std::vector<std::vector<Point2f>> corners;
+    std::vector<int> ids;
+    for (bool skip : {false, true}) {
+        ArucoNNParams p = detector->getParams();
+        p.skipResolvedProposals = skip;
+        detector->setParams(p);
+        pasteMarker(image, book, 7, Point(96, 68), 192);
+        detector->detectMarkers(image, corners, ids);
+        EXPECT_TRUE(ids.empty());
+        pasteMarker(image, book, 8, Point(96, 68), 192);
+        detector->detectMarkers(image, corners, ids);
+        ASSERT_EQ(1u, ids.size());
+        EXPECT_EQ(1, ids[0]);
+    }
+    detector->setDictionaries({book});
+    pasteMarker(image, book, 7, Point(96, 68), 192);
+    detector->detectMarkers(image, corners, ids);
+    ASSERT_EQ(1u, ids.size());
+    EXPECT_EQ(7, ids[0]);
+}
+
+TEST(ArucoDetectorYN, classic_does_not_restore_ambiguous_orientation)
+{
+    const Dictionary book = getPredefinedDictionary(DICT_ARUCO_ORIGINAL);
+    Mat bits = book.getMarkerBits(1023), flipped;
+    rotate(bits, flipped, ROTATE_180);
+    ASSERT_EQ(0, countNonZero(bits != flipped));
+    auto detector = makeDetector({book});
+    Mat image(400, 600, CV_8UC3, Scalar::all(255));
+    pasteMarker(image, book, 1023, Point(96, 68), 192);
+    std::vector<std::vector<Point2f>> corners;
+    std::vector<int> ids;
+    detector->detectMarkers(image, corners, ids);
+    EXPECT_TRUE(ids.empty());
+    EXPECT_TRUE(corners.empty());
+}
+
+TEST(ArucoDetectorYN, cell_ratio_dictionary)
+{
+    const Dictionary d4 = getPredefinedDictionary(DICT_4X4_50);
+    Mat ratio, binary, rows;
+    d4.getMarkerBits(7).convertTo(ratio, CV_8U, 50, 50);
+    d4.getMarkerBits(7).convertTo(binary, CV_8U, 100);
+    const Mat a = Dictionary::getRatioListFromCellRatios(ratio);
+    vconcat(a, Dictionary::getRatioListFromCellRatios(binary), rows);
+    Dictionary first(a, 4, 0, DICT_ENCODING_CELL_RATIO);
+    Dictionary both(rows, 4, 0, DICT_ENCODING_CELL_RATIO);
+    auto detector = makeDetector({first});
+    Mat image(400, 600, CV_8UC3, Scalar::all(255));
+    pasteMarker(image, d4, 7, Point(96, 68), 192);
+    std::vector<std::vector<Point2f>> corners;
+    std::vector<int> ids;
+    detector->detectMarkers(image, corners, ids);
+    EXPECT_TRUE(ids.empty());
+    detector->setDictionaries({both});
+    detector->detectMarkers(image, corners, ids);
+    ASSERT_EQ(1u, ids.size());
+    EXPECT_EQ(1, ids[0]);
+
+    detector->setDictionaries({d4, first});
+    ArucoNNParams p = detector->getParams();
+    p.classicRefine = false;
+    detector->setParams(p);
+    detector->detectMarkers(image, corners, ids);
+    ASSERT_EQ(1u, ids.size());
+    EXPECT_EQ(7, ids[0]);
+    EXPECT_THROW(detector->detectMarkersMultiDict(image, corners, ids), cv::Exception);
+}
+
+TEST(ArucoDetectorYN, conflicting_ids_and_spatially_separate_repeats)
+{
+    Dictionary d = getPredefinedDictionary(DICT_4X4_50);
+    Mat image(160, 320, CV_8U, Scalar(255));
+    Mat marker;
+    generateImageMarker(d, 7, 120, marker);
+    marker.copyTo(image(Rect(20, 20, 120, 120)));
+    marker.copyTo(image(Rect(180, 20, 120, 120)));
+    pipeline::NeuralHit a;
+    a.dictIndex = 0;
+    a.id = 7;
+    a.quad = {Point2f(20, 20), Point2f(139, 20), Point2f(139, 139), Point2f(20, 139)};
+    pipeline::NeuralHit b = a, other = a;
+    b.id = 8;
+    for (auto& point : other.quad) point.x += 160.f;
+    for (int pass = 0; pass < 2; ++pass) {
+        a.src = pass;
+        b.src = 1 - pass;
+        std::vector<pipeline::NeuralHit> hits{a, b, other};
+        if (pass) std::swap(hits[0], hits[1]);
+        pipeline::resolveConflicts(image, {d}, ArucoNNParams(), hits);
+        ASSERT_EQ(2u, hits.size());
+        EXPECT_EQ(7, hits[0].id);
+        EXPECT_EQ(other.quad[0], hits[1].quad[0]);
+    }
+    b.id = 7;
+    b.dictIndex = 1;
+    std::vector<pipeline::NeuralHit> hits{a, b};
+    pipeline::resolveConflicts(image, {d, d}, ArucoNNParams(), hits);
+    EXPECT_TRUE(hits.empty());
 }
 
 #endif  // HAVE_OPENCV_DNN

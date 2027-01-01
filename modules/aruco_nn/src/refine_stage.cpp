@@ -13,7 +13,8 @@ namespace aruco_nn {
 namespace detail {
 
 void classicRefine(const Mat& gray, const std::vector<Box>& boxes,
-                   aruco::ArucoDetector& detector, const ArucoNNParams& params,
+                   aruco::ArucoDetector& detector, const NeuralDecoder& decoder,
+                   const ArucoNNParams& params,
                    std::vector<uchar>& decoded, std::vector<uchar>& resolved,
                    std::vector<NeuralHit>& hits)
 {
@@ -37,6 +38,7 @@ void classicRefine(const Mat& gray, const std::vector<Box>& boxes,
             NeuralHit h;
             h.id = ids[k];
             h.dictIndex = k < dictIdx.size() ? dictIdx[k] : 0;
+            if (decoder.isAmbiguous(h.dictIndex, h.id)) continue;
             h.score = 0.f;
             h.src = 1;
             for (int j = 0; j < 4; ++j)

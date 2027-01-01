@@ -94,12 +94,20 @@ bool cornerQuads(const Mat& bgr, const std::vector<Box>& boxes, const std::vecto
                  const ArucoNNParams& params, std::vector<Quad>& quads,
                  std::vector<int>& boxIndices);
 
-// Decoder stage: closed-set codebook over the declared dictionaries.
+// MD64 predicts four binary payload sizes. A thresholded ratio dictionary
+// can merge distinct markers and must be handled by ArucoDetector instead.
+inline bool supportsNeuralDictionary(const Dictionary& d)
+{
+    return d.dictEncoding == aruco::DICT_ENCODING_BINARY &&
+           d.markerSize >= 4 && d.markerSize <= 7;
+}
+
 class NeuralDecoder
 {
 public:
     NeuralDecoder(const dnn::Net& decoderNet,
                   const std::vector<Dictionary>& dictionaries);
+    bool isAmbiguous(int dictIndex, int id) const;
     bool decode(const Mat& gray, const Quad& quad, const ArucoNNParams& params,
                 bool multiDict, NeuralHit& hit) const;
     // Strict grid verification for the opt-in high-resolution pass only.
@@ -147,7 +155,8 @@ inline std::vector<size_t> selectClassicCandidates(const Box& b, const Point2f& 
 
 // classicRefine: classic detector on each proposal ROI; appends classic hits.
 void classicRefine(const Mat& gray, const std::vector<Box>& boxes,
-                   aruco::ArucoDetector& detector, const ArucoNNParams& params,
+                   aruco::ArucoDetector& detector, const NeuralDecoder& decoder,
+                   const ArucoNNParams& params,
                    std::vector<uchar>& decoded, std::vector<uchar>& resolved,
                    std::vector<NeuralHit>& hits);
 
