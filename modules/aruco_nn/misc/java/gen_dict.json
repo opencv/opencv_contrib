@@ -1,0 +1,32 @@
+{
+    "type_dict": {
+        "aruco_Dictionary": {
+            "j_type": "Dictionary",
+            "jn_type": "long",
+            "jn_args": [["__int64", ".getNativeObjAddr()"]],
+            "jni_name": "(*(cv::aruco::Dictionary*)%(n)s_nativeObj)",
+            "jni_type": "jlong",
+            "suffix": "J",
+            "j_import": "org.opencv.objdetect.Dictionary"
+        },
+        "vector_aruco_Dictionary": {
+            "j_type": "List<Dictionary>",
+            "jn_type": "List<Dictionary>",
+            "jni_type": "jobject",
+            "jni_var": "std::vector<cv::aruco::Dictionary> %(n)s",
+            "suffix": "Ljava_util_List",
+            "v_type": "vector_aruco_Dictionary",
+            "j_import": "org.opencv.objdetect.Dictionary"
+        },
+        "aruco_DetectorParameters": {
+            "j_type": "DetectorParameters",
+            "jn_type": "DetectorParameters",
+            "jni_type": "jobject",
+            "jni_name": "arucoNNParams(env, %(n)s)",
+            "jni_var": "",
+            "cast_from": "cv::aruco::DetectorParameters",
+            "suffix": "Lorg_opencv_objdetect_DetectorParameters",
+            "j_import": "org.opencv.objdetect.DetectorParameters"
+        }
+    }
+}
