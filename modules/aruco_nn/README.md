@@ -68,6 +68,12 @@ methods search only the first dictionary. The detector copies each codebook.
 Editing the input or the result of `getDictionaries()` cannot change an
 active detector. Apply updates explicitly with `setDictionaries()`.
 
+In Java, both `Dictionary` and `List<Dictionary>` are accepted by
+`ArucoDetectorYN.create`. The classes `Dictionary` and `DetectorParameters`
+come from `org.opencv.objdetect`. To change the classic parameters, modify
+the value returned by `getDetectorParameters()` and pass it back with
+`setDetectorParameters()`.
+
 The neural path samples a one-cell border and binary grids of sizes 4 through
 7. The decoder ranks these four grid sizes and compares sampled cells against
 rotated codewords. It searches the top three sizes at the normal Hamming
